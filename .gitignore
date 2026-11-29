@@ -1,0 +1,36 @@
+# Environment & secrets (CRITICAL for public GitHub repos)
+.env
+.env.*
+!.env.example
+
+# Local AI agent rules, skills, progress tracker & private architecture blueprint
+.agents/
+Dual-Loop & Tri-System AI Agent Quality Engine_ Architecting ToolGrad, AQuA, and JEV Decision Models in LangGraph.md
+
+# Python virtual environments & bytecode
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Local telemetry / vector / eval artifacts
+*.db
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+data/
+logs/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

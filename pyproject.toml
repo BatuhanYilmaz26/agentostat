@@ -1,0 +1,51 @@
+[build-system]
+# Hatchling is lightweight, PEP 621-compliant, and standard for modern uv/src-layout packages.
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentostat"
+version = "0.1.0"
+description = "Model- and platform-agnostic Dual-Loop & Tri-System AI Quality Engine for production AI agents and RAG systems."
+requires-python = ">=3.12"
+
+# Start lean with foundation deps; we will add subsystem deps (LiteLLM, PydanticAI, Temporal, GEPA)
+# step-by-step so you understand why every package enters the stack.
+dependencies = [
+    "pydantic>=2.10,<3.0",          # Strict v2 contracts shared across HTTP, OTel, and Temporal
+    "pydantic-settings>=2.7,<3.0",  # Typed .env / environment configuration with fail-fast validation
+    "fastapi>=0.115",               # Low-latency async HTTP server for the System 1 Decision Sidecar
+    "uvicorn[standard]>=0.32",      # ASGI server for FastAPI
+    "httpx>=0.28",                  # Async HTTP client for /v1/decisions, OTLP, and adapter calls
+]
+
+# Optional extras prove architectural decoupling: the core engine NEVER requires LangGraph.
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+    "mypy>=1.14",
+]
+
+[tool.hatch.build.targets.wheel]
+# src-layout prevents tests from accidentally importing un-packaged local folders.
+packages = ["src/quality_engine"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: pyflakes & style, I: import sorting, B: bugbear pitfalls, UP: modern Python, ASYNC: async safety
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+# Auto mode runs async def test_* functions without repetitive @pytest.mark.asyncio decorators.
+asyncio_mode = "auto"
+testpaths = ["tests"]
