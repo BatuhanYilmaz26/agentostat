@@ -1,0 +1,69 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: agentostat
+      POSTGRES_PASSWORD: agentostat
+      POSTGRES_DB: agentostat
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentostat -d agentostat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    environment:
+      # Local-only dev: disable built-in auth (Phoenix v21+) so UI & otel-collector need no login.
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_WORKING_DIR: /mnt/data
+    ports:
+      # Bind to localhost only while auth is disabled; OTLP flows through otel-collector.
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix_data:/mnt/data
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.163.2
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./configs/otel_collector_config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    depends_on:
+      - phoenix
+
+  litellm:
+    image: docker.litellm.ai/berriai/litellm:1.111.1
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-sk-local-dev}
+      # Emit OTel v2 gen_ai.* spans without legacy duplicate attributes (avoids 128-attr cap).
+      LITELLM_OTEL_V2: "true"
+      LITELLM_OTEL_LEGACY_COMPAT: "false"
+    volumes:
+      - ./configs/litellm_config.yaml:/app/config.yaml:ro
+    ports:
+      - "4000:4000"
+    depends_on:
+      - otel-collector
+
+  temporal:
+    image: temporalio/temporal:latest
+    # --ip 0.0.0.0 binds both gRPC (7233) and Web UI (8233) using built-in in-memory SQLite.
+    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    ports:
+      - "7233:7233" # Temporal gRPC frontend
+      - "8233:8233" # Temporal Web UI
+
+volumes:
+  postgres_data:
+  phoenix_data:

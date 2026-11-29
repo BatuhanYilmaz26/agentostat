@@ -12,11 +12,10 @@ processors:
     check_interval: 1s
     limit_mib: 512
 
-  # Scrubs PII/secrets from all spans so `span_only` content capture stays safe for AQuA.
+  # Scrubs PII/secrets from all spans (masks matched values with "****" in v0.163.2).
   redaction:
     allow_all_keys: true
     redact_all_types: true
-    masking_string: "[REDACTED]"
     summary: info
     blocked_key_patterns:
       - "(?i).*(api_key|secret|password|passwd|authorization|cookie|credit_card|ssn).*"
