@@ -1,0 +1,56 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Must be first in the pipeline to apply backpressure before memory spikes cause OOM.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+
+  # Scrubs PII/secrets from all spans so `span_only` content capture stays safe for AQuA.
+  redaction:
+    allow_all_keys: true
+    redact_all_types: true
+    masking_string: "[REDACTED]"
+    summary: info
+    blocked_key_patterns:
+      - "(?i).*(api_key|secret|password|passwd|authorization|cookie|credit_card|ssn).*"
+    blocked_values:
+      - "\\b\\d{3}-\\d{2}-\\d{4}\\b"                                  # US SSN
+      - "\\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14})\\b"           # Visa / MasterCard
+      - "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"       # Email address
+      - "\\b(sk-[A-Za-z0-9_-]{16,}|Bearer\\s+[A-Za-z0-9._-]{16,})\\b" # API keys / Bearer tokens
+
+exporters:
+  # Local/offline default: Arize Phoenix serves OTLP HTTP on port 6006 (not 4318).
+  otlp_http/phoenix:
+    endpoint: "http://phoenix:6006"
+    headers:
+      x-project-name: "agentostat"
+    # Exporter-level batching replaces the deprecated standalone `batch` processor (Nov 2026).
+    sending_queue:
+      enabled: true
+      batch:
+        enabled: true
+
+  # Production switch (uncomment and add to service.pipelines.traces.exporters):
+  # otlp_http/langfuse:
+  #   endpoint: "${env:LANGFUSE_BASE_URL}/api/public/otel"
+  #   headers:
+  #     Authorization: "Basic ${env:LANGFUSE_OTLP_AUTH}"
+  #   sending_queue:
+  #     enabled: true
+  #     batch:
+  #       enabled: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, redaction]
+      exporters: [otlp_http/phoenix]
