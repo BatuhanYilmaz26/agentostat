@@ -1,0 +1,92 @@
+# LiteLLM Proxy v1.110+ configuration: unified System 1 (/v1/decisions) & System 2 router.
+# Application code only references `model_name` aliases below — never vendor model IDs.
+# Tip: To run via a single key, swap any provider `model:` to `openrouter/<vendor>/<model>`
+# and point `api_key:` to `os.environ/OPENROUTER_API_KEY`.
+
+model_list:
+  # --- Subsystem 1: Pinned System 1 Decision Models (/v1/decisions & /v1/systemone) ---
+  # NEVER use mutable aliases like `*-latest` here; checkpoint shifts break calibrated gates.
+  - model_name: decision-primary
+    litellm_params:
+      model: perplexity/pplx-decider-v1.3
+      api_key: os.environ/PERPLEXITY_API_KEY
+      timeout: 5
+
+  - model_name: decision-calibrated
+    litellm_params:
+      model: typesafe/jev-1.14.0
+      api_key: os.environ/TYPESAFE_API_KEY
+      timeout: 5
+
+  - model_name: decision-judge
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 10
+    # Required so LiteLLM Guardrails & Decisions routes recognize gpt-6-luna as a decision model.
+    model_info:
+      mode: evaluation
+
+  # --- System 2 Tier 1: Fast / Low-Cost Workhorse ($0.10/$0.50 per 1M — 75-85% of traffic) ---
+  - model_name: system2-fast
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 30
+
+  - model_name: system2-fast-fallback
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 30
+
+  # --- System 2 Tier 2: Balanced Reasoning ($1.00-$1.50 in — multi-step tools, Stage 2 Review) ---
+  - model_name: system2-balanced
+    litellm_params:
+      model: openai/gpt-6.1-terra
+      api_key: os.environ/OPENAI_API_KEY
+      timeout: 60
+
+  - model_name: system2-balanced-fallback
+    litellm_params:
+      model: gemini/gemini-4-hydrogen
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 60
+
+  # --- System 2 Tier 3: Frontier Reasoning ($3-$4 in — GEPA reflection, Stage 4 Verify, RCA) ---
+  - model_name: system2-frontier
+    litellm_params:
+      model: gemini/gemini-4-neon
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 120
+
+  - model_name: system2-frontier-fallback
+    litellm_params:
+      model: anthropic/claude-opus-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      timeout: 120
+
+router_settings:
+  num_retries: 2
+  allowed_fails: 3
+  cooldown_time: 30
+  # Cross-provider automatic failover per tier (never falls back across risk-calibrated gates).
+  fallbacks:
+    - system2-fast: [system2-fast-fallback]
+    - system2-balanced: [system2-balanced-fallback]
+    - system2-frontier: [system2-frontier-fallback]
+
+litellm_settings:
+  # Pairs with LITELLM_OTEL_V2=true & LITELLM_OTEL_LEGACY_COMPAT=false in docker-compose.yml.
+  callbacks: ["otel"]
+  drop_params: true
+
+callback_settings:
+  otel:
+    exporters:
+      # Always export through the OTel Collector PII redaction processor, never raw to cloud.
+      - kind: otlp_http
+        endpoint: http://otel-collector:4318
+
+general_settings:
+  master_key: os.environ/LITELLM_API_KEY
