@@ -6,10 +6,24 @@ from quality_engine.schemas.context import (
     RetrievedDocument,
     UserContext,
 )
+from quality_engine.schemas.decisions import (
+    DecisionAction,
+    DecisionRecord,
+    FailureSemantics,
+    RiskTier,
+    ToolCallProposal,
+    ToolExecutionEvent,
+)
 
 __all__ = [
+    "DecisionAction",
+    "DecisionRecord",
+    "FailureSemantics",
     "InteractionContext",
     "RetrievalEvent",
     "RetrievedDocument",
+    "RiskTier",
+    "ToolCallProposal",
+    "ToolExecutionEvent",
     "UserContext",
 ]
