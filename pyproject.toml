@@ -47,5 +47,6 @@ plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 # Auto mode runs async def test_* functions without repetitive @pytest.mark.asyncio decorators.
+asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 testpaths = ["tests"]
