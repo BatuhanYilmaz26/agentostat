@@ -14,16 +14,34 @@ from quality_engine.schemas.decisions import (
     ToolCallProposal,
     ToolExecutionEvent,
 )
+from quality_engine.schemas.insights import (
+    FaultLayer,
+    InsightCategory,
+    InsightSeverity,
+    InsightStatus,
+    QualityInsight,
+    RCARecord,
+    SessionFinding,
+    VerifiedCluster,
+)
 
 __all__ = [
     "DecisionAction",
     "DecisionRecord",
     "FailureSemantics",
+    "FaultLayer",
+    "InsightCategory",
+    "InsightSeverity",
+    "InsightStatus",
     "InteractionContext",
+    "QualityInsight",
+    "RCARecord",
     "RetrievalEvent",
     "RetrievedDocument",
     "RiskTier",
+    "SessionFinding",
     "ToolCallProposal",
     "ToolExecutionEvent",
     "UserContext",
+    "VerifiedCluster",
 ]
