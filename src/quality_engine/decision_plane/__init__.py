@@ -1,5 +1,6 @@
 """Subsystem 1: Real-time System 1 Decision & Guardrail Plane."""
 
+from quality_engine.decision_plane.app import create_decision_app
 from quality_engine.decision_plane.client import (
     ChoiceOption,
     ChoiceQuestion,
@@ -36,6 +37,7 @@ __all__ = [
     "ScoreLevel",
     "ScoreQuestion",
     "apply_temperature_scaling",
+    "create_decision_app",
     "evaluate_choice_gate",
     "evaluate_predicate_gate",
     "handle_gateway_failure",
