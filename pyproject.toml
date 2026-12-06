@@ -17,6 +17,9 @@ dependencies = [
     "fastapi>=0.115",               # Low-latency async HTTP server for the System 1 Decision Sidecar
     "uvicorn[standard]>=0.32",      # ASGI server for FastAPI
     "httpx>=0.28",                  # Async HTTP client for /v1/decisions, OTLP, and adapter calls
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.1",
 ]
 
 # Optional extras prove architectural decoupling: the core engine NEVER requires LangGraph.

@@ -1,0 +1,185 @@
+"""OpenTelemetry GenAI (`gen_ai.*`) instrumentation and SessionTrajectory normalizer."""
+
+import json
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
+from opentelemetry.trace import Status, StatusCode, Tracer
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from pydantic import BaseModel, ConfigDict, Field
+
+from quality_engine.config import Settings, get_settings
+from quality_engine.schemas import InteractionContext, RetrievalEvent, ToolExecutionEvent
+
+
+class NormalizedSpan(BaseModel):
+    """Backend-agnostic span representation consumed by AQuA and span-based CI evals."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    trace_id: str = Field(min_length=1)
+    span_id: str = Field(min_length=1)
+    parent_span_id: str | None = None
+    name: str = Field(min_length=1)
+    operation_name: str | None = None
+    start_time_ns: int = Field(ge=0)
+    end_time_ns: int = Field(ge=0)
+    status: Literal["ok", "error", "unset"] = "ok"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def duration_ms(self) -> float:
+        """Span duration in milliseconds."""
+        return max(0.0, (self.end_time_ns - self.start_time_ns) / 1_000_000.0)
+
+
+class SessionTrajectory(BaseModel):
+    """Multi-turn session grouped by `gen_ai.conversation.id`, independent of host framework."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    conversation_id: str = Field(min_length=1)
+    agent_revision: str | None = None
+    kb_version: str | None = None
+    spans: list[NormalizedSpan] = Field(default_factory=list)
+
+    def tool_spans(self) -> list[NormalizedSpan]:
+        """Return all `execute_tool` spans in chronological order."""
+        return [s for s in self.spans if s.operation_name == "execute_tool"]
+
+    def retrieval_spans(self) -> list[NormalizedSpan]:
+        """Return all `retrieval` spans in chronological order."""
+        return [s for s in self.spans if s.operation_name == "retrieval"]
+
+    def error_spans(self) -> list[NormalizedSpan]:
+        """Return spans ending in error status or carrying an `error.type` attribute."""
+        return [s for s in self.spans if s.status == "error" or "error.type" in s.attributes]
+
+
+def build_tracer_provider(
+    service_name: str = "agentostat",
+    settings: Settings | None = None,
+    exporter: SpanExporter | None = None,
+) -> TracerProvider:
+    """Create a TracerProvider exporting OTLP/HTTP spans to the PII-redacting Collector."""
+    cfg = settings or get_settings()
+    resource = Resource.create(
+        attributes={
+            SERVICE_NAME: service_name,
+            "service.version": cfg.agent_revision,
+            "kb.version": cfg.kb_version,
+        }
+    )
+    provider = TracerProvider(resource=resource)
+    if exporter is not None:
+        # Custom/in-memory exporters use SimpleSpanProcessor for deterministic immediate flush.
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+    else:
+        otlp_exporter = OTLPSpanExporter(
+            endpoint=f"{cfg.otel_exporter_otlp_endpoint.rstrip('/')}/v1/traces"
+        )
+        provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
+    return provider
+
+
+def current_traceparent() -> str | None:
+    """Serialize the active OpenTelemetry span context into a W3C `traceparent` header."""
+    carrier: dict[str, str] = {}
+    TraceContextTextMapPropagator().inject(carrier)
+    return carrier.get("traceparent")
+
+
+def record_retrieval_span(
+    tracer: Tracer,
+    context: InteractionContext,
+    event: RetrievalEvent,
+    *,
+    capture_content: bool = False,
+) -> None:
+    """Emit a canonical `gen_ai.retrieval` span for RAG observability and AQuA RCA."""
+    with tracer.start_as_current_span("retrieval") as span:
+        span.set_attribute("gen_ai.operation.name", "retrieval")
+        span.set_attribute("gen_ai.retrieval.top_k", event.top_k)
+        span.set_attribute("gen_ai.data_source.id", event.data_source_id)
+        for key, value in context.to_otel_attributes().items():
+            span.set_attribute(key, value)
+        if capture_content:
+            span.set_attribute("gen_ai.retrieval.query.text", event.query_text)
+            span.set_attribute("gen_ai.retrieval.documents", json.dumps(event.to_otel_documents()))
+
+
+def record_tool_span(
+    tracer: Tracer,
+    context: InteractionContext,
+    event: ToolExecutionEvent,
+    *,
+    capture_content: bool = False,
+) -> None:
+    """Emit a canonical `execute_tool {tool_name}` span conforming to OTel GenAI SemConv."""
+    with tracer.start_as_current_span(f"execute_tool {event.tool_name}") as span:
+        for key, value in context.to_otel_attributes().items():
+            span.set_attribute(key, value)
+        for key, value in event.to_otel_attributes().items():
+            span.set_attribute(key, value)
+        span.set_attribute("agentostat.tool.risk_tier", str(event.risk_tier))
+        span.set_attribute("agentostat.tool.status", event.status)
+        if capture_content:
+            span.set_attribute("gen_ai.tool.call.arguments", json.dumps(event.arguments))
+        if event.status == "error":
+            span.set_status(Status(StatusCode.ERROR, event.error_type or "tool_error"))
+        else:
+            span.set_status(Status(StatusCode.OK))
+
+
+def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTrajectory]:
+    """Group OpenTelemetry `ReadableSpan` objects by `gen_ai.conversation.id`."""
+    grouped: dict[str, list[NormalizedSpan]] = {}
+    revisions: dict[str, str] = {}
+    kb_versions: dict[str, str] = {}
+
+    for raw in spans:
+        if raw.context is None:
+            continue
+        attrs = dict(raw.attributes or {})
+        conv_id = str(attrs.get("gen_ai.conversation.id") or f"trace-{raw.context.trace_id:032x}")
+        status_code = raw.status.status_code
+        status: Literal["ok", "error", "unset"] = (
+            "error"
+            if status_code == StatusCode.ERROR
+            else ("ok" if status_code == StatusCode.OK else "unset")
+        )
+        normalized = NormalizedSpan(
+            trace_id=f"{raw.context.trace_id:032x}",
+            span_id=f"{raw.context.span_id:016x}",
+            parent_span_id=f"{raw.parent.span_id:016x}" if raw.parent is not None else None,
+            name=raw.name,
+            operation_name=str(attrs["gen_ai.operation.name"])
+            if "gen_ai.operation.name" in attrs
+            else None,
+            start_time_ns=raw.start_time or 0,
+            end_time_ns=raw.end_time or 0,
+            status=status,
+            attributes=attrs,
+        )
+        grouped.setdefault(conv_id, []).append(normalized)
+        if "agent.revision" in attrs:
+            revisions[conv_id] = str(attrs["agent.revision"])
+        if "kb.version" in attrs:
+            kb_versions[conv_id] = str(attrs["kb.version"])
+
+    trajectories: list[SessionTrajectory] = []
+    for conv_id, session_spans in grouped.items():
+        ordered = sorted(session_spans, key=lambda s: s.start_time_ns)
+        trajectories.append(
+            SessionTrajectory(
+                conversation_id=conv_id,
+                agent_revision=revisions.get(conv_id),
+                kb_version=kb_versions.get(conv_id),
+                spans=ordered,
+            )
+        )
+    return trajectories
