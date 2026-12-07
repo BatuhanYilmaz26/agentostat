@@ -9,6 +9,14 @@ from quality_engine.telemetry.otel import (
     record_retrieval_span,
     record_tool_span,
 )
+from quality_engine.telemetry.prompts import (
+    GitSnapshotPromptAdapter,
+    LangfusePromptAdapter,
+    PromptRegistryAdapter,
+    PromptRegistryError,
+    PromptVersion,
+    build_prompt_registry,
+)
 from quality_engine.telemetry.store import (
     LangfuseTelemetryAdapter,
     PhoenixTelemetryAdapter,
@@ -18,12 +26,18 @@ from quality_engine.telemetry.store import (
 )
 
 __all__ = [
+    "GitSnapshotPromptAdapter",
+    "LangfusePromptAdapter",
     "LangfuseTelemetryAdapter",
     "NormalizedSpan",
     "PhoenixTelemetryAdapter",
+    "PromptRegistryAdapter",
+    "PromptRegistryError",
+    "PromptVersion",
     "SessionTrajectory",
     "TelemetryStoreAdapter",
     "TelemetryStoreError",
+    "build_prompt_registry",
     "build_telemetry_store",
     "build_tracer_provider",
     "current_traceparent",
