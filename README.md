@@ -149,11 +149,18 @@ docker compose ps
 | **OTel Collector** | `localhost:4317` (gRPC) / `4318` (HTTP) | OTLP ingest + PII redaction pipeline |
 | **PostgreSQL + `pgvector`** | `localhost:5432` | Relational state & hybrid RAG vector store |
 
-### 4. Run Quality Checks
+### 4. Run Quality Checks & Tests
 ```bash
-uv run ruff check src
-uv run mypy src
+uv run ruff check src tests
+uv run mypy src tests
+uv run pytest -v
 ```
+
+### 5. Run the Decision Sidecar *(Optional)*
+```bash
+uv run uvicorn quality_engine.decision_plane.app:app --port 8001
+```
+*(Exposes `GET /healthz`, `POST /v1/gate/route`, `POST /v1/gate/tool`, and `POST /v1/gate/rag`.)*
 
 ---
 
@@ -167,8 +174,13 @@ agentostat/
 │   └── goal.md                     # Plain-English AQuA quality invariants & Ignore rules
 ├── docker-compose.yml              # 5-service local stack (Postgres, Phoenix, OTel, LiteLLM, Temporal)
 ├── src/quality_engine/             # Framework-agnostic core engine
-├── examples/                       # (Planned, Phase 5) LangGraph+Temporal agent & PydanticAI RAG apps
-└── tests/                          # (Planned, Phases 2-9) Unit tests & span-based CI eval suites
+│   ├── config.py                   # Fail-fast router-backed pydantic-settings
+│   ├── schemas/                    # Canonical Pydantic v2 contracts (context, decisions, insights/RCA)
+│   ├── decision_plane/             # LiteLLM /v1/decisions client, 3-band calibrated gates & FastAPI sidecar
+│   └── telemetry/                  # OTel gen_ai.* helpers, Phoenix/Langfuse v4 trace stores & prompt registries
+├── tests/
+│   └── unit/                       # Offline unit & ASGI tests (schemas, decision plane, telemetry)
+└── examples/                       # (Planned, Phase 5) LangGraph+Temporal agent & PydanticAI RAG apps
 ```
 
 ---
@@ -176,14 +188,14 @@ agentostat/
 ## Roadmap & Build Status
 
 - [x] **Phase 1:** Project bootstrap (`uv`), fail-fast router-backed settings, LiteLLM 2-layer routing, OTel PII-redaction collector, AQuA `goal.md`, and 5-service Docker Compose stack
-- [ ] **Phase 2:** Canonical Pydantic v2 contracts (Context, Retrieval, Tools, Decisions, Insights, RCA)
-- [ ] **Phase 3:** Subsystem 1 — FastAPI Decision Sidecar & calibrated 3-band risk gates
-- [ ] **Phase 4:** OTel `gen_ai.*` instrumentation, `TelemetryStoreAdapter` (Phoenix/Langfuse), and `PromptRegistryAdapter`
+- [x] **Phase 2:** Canonical Pydantic v2 contracts (Context, Retrieval, Tools, Decisions, Insights, RCA) + unit tests
+- [x] **Phase 3:** Subsystem 1 — Unified `/v1/decisions` client, calibrated 3-band risk gates (`fail_closed`/`fail_open`), FastAPI Decision Sidecar + ASGI test suite
+- [x] **Phase 4:** OTel `gen_ai.*` instrumentation, `SessionTrajectory` normalizer, `TelemetryStoreAdapter` (Phoenix/Langfuse v4), and `PromptRegistryAdapter` (Git Snapshots/Langfuse TTL cache) + unit tests
 - [ ] **Phase 5:** Dual Reference Host Apps (LangGraph+PydanticAI+Temporal transactional agent & PydanticAI RAG service)
 - [ ] **Phase 6:** Subsystem 2 — Inner Loop (ToolGrad over MCP, Evidence-First RAG synthesis, `pydantic-evals` span CI)
 - [ ] **Phase 7:** Subsystem 3 — Outer Loop (Platform-agnostic AQuA 5-stage pipeline & revision-anchored RCA)
 - [ ] **Phase 8:** Temporal durable execution layer for Quality Engine pipelines & human-approval Signals
-- [ ] **Phase 9:** Subsystem 4 — Closed-loop standalone GEPA optimization & end-to-end demo
+- [ ] **Phase 9:** Subsystem 4 — Closed-loop standalone GEPA optimization, enterprise integration recipes & end-to-end demo
 
 ---
 
