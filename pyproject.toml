@@ -20,6 +20,7 @@ dependencies = [
     "opentelemetry-api>=1.46.1",
     "opentelemetry-sdk>=1.46.1",
     "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+    "fastmcp>=4.2.7",
 ]
 
 # Optional extras prove architectural decoupling: the core engine NEVER requires LangGraph.
