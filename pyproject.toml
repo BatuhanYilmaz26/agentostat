@@ -37,6 +37,10 @@ cx-app = [
     "langgraph>=1.3.0",
     "temporalio-langgraph>=1.0.0",
 ]
+rag-app = [
+    "asyncpg>=0.31.0",
+    "pgvector>=0.5.1",
+]
 
 [tool.hatch.build.targets.wheel]
 # src-layout prevents tests from accidentally importing un-packaged local folders.
@@ -54,6 +58,10 @@ select = ["E", "F", "I", "B", "UP", "ASYNC"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*", "pgvector", "pgvector.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 # Auto mode runs async def test_* functions without repetitive @pytest.mark.asyncio decorators.
