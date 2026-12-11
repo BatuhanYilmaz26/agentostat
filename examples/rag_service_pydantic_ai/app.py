@@ -255,7 +255,7 @@ def create_rag_app(
                         body: dict[str, Any] = resp.json()
                         gate_action = DecisionAction(str(body["action"]))
                         gate_sp.set_attribute("agentostat.gate.action", str(gate_action))
-                    except (httpx.HTTPError, KeyError, ValueError) as exc:
+                    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
                         gate_action = DecisionAction.REVIEW
                         gate_fallback_error = True
                         gate_sp.record_exception(exc)
@@ -286,10 +286,15 @@ def create_rag_app(
             result = await agent.run(prompt)
             valid_ids = {doc.citation_id for doc in docs}
             verified_answer = _verify_grounded_answer(result.output, valid_ids)
-            root.set_attribute(
-                "rag.citation_check",
-                "failed" if verified_answer is not result.output else "passed",
-            )
+            if verified_answer is not result.output:
+                root.set_attribute("rag.citation_check", "failed")
+                root.set_attribute(
+                    "rag.citation_check.reason", verified_answer.abstain_reason or ""
+                )
+            elif verified_answer.abstained:
+                root.set_attribute("rag.citation_check", "abstained")
+            else:
+                root.set_attribute("rag.citation_check", "passed")
             return RagQueryResponse(
                 answer=verified_answer,
                 retrieval=retrieval_event,
