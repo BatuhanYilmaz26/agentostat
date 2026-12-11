@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _CODE_ANCHOR_RE = re.compile(r"^[^:\s]+:(\d+)-(\d+)$")
 _KB_ANCHOR_RE = re.compile(r"^[A-Za-z0-9._/-]+@[A-Za-z0-9._-]+$")
@@ -48,13 +48,14 @@ class FaultLayer(StrEnum):
     RETRIEVER_CONFIG = "retriever_config"
     KB_CONTENT = "kb_content"
     UPSTREAM_API = "upstream_api"
-    MODEL_CAPABILITY = "model_capability"
 
 
 class SessionFinding(BaseModel):
     """Stage 2 structured `actual` vs. `expected` defect scoped to one span or turn."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     finding_id: str = Field(min_length=1)
     conversation_id: str = Field(min_length=1)
@@ -69,7 +70,9 @@ class SessionFinding(BaseModel):
 class VerifiedCluster(BaseModel):
     """Stage 4 cluster confirmed against 1-3 raw transcripts (anti-false-positive gate)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     cluster_id: str = Field(min_length=1)
     summary: str = Field(min_length=1)
@@ -83,7 +86,9 @@ class VerifiedCluster(BaseModel):
 class RCARecord(BaseModel):
     """Stage 6 read-only, revision-anchored root-cause analysis record."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     snapshot_revision: str = Field(min_length=1)
     kb_version: str = Field(min_length=1)
@@ -120,15 +125,20 @@ class RCARecord(BaseModel):
                 raise ValueError("KB content faults must cite a '<kb_doc_id>@<version>' anchor.")
             if self.proposed_diff is not None:
                 raise ValueError("KB content faults must not propose a code diff.")
-        if self.fault_layer == FaultLayer.UPSTREAM_API and self.proposed_diff is not None:
-            raise ValueError("Upstream API faults must not fabricate a prompt or code diff.")
+        elif self.fault_layer == FaultLayer.UPSTREAM_API:
+            if not _SPAN_ANCHOR_RE.fullmatch(self.anchor) or self.proposed_diff is not None:
+                raise ValueError("Upstream faults require a span anchor and no diff.")
+        elif not _CODE_ANCHOR_RE.fullmatch(self.anchor):
+            raise ValueError("Code and prompt faults require a line range.")
         return self
 
 
 class QualityInsight(BaseModel):
     """Stage 5 deduplicated production quality issue tracked across deployments."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     insight_id: str = Field(min_length=1)
     status: InsightStatus = InsightStatus.NEW
@@ -141,12 +151,18 @@ class QualityInsight(BaseModel):
     verified_sample_traces: list[str] = Field(min_length=1, max_length=3)
     fault_layer: FaultLayer | None = None
     rca_record: RCARecord | None = None
-    first_seen_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    last_seen_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    first_seen_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_seen_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @model_validator(mode="after")
     def validate_timestamps(self) -> Self:
         """Ensure `last_seen_at` never precedes `first_seen_at`."""
+        if self.rca_record and (
+            self.rca_record.snapshot_revision != self.agent_revision
+            or self.rca_record.kb_version != self.kb_version
+            or self.fault_layer not in (None, self.rca_record.fault_layer)
+        ):
+            raise ValueError("RCA must match the insight revision, KB and fault layer.")
         if self.last_seen_at < self.first_seen_at:
             raise ValueError("last_seen_at cannot be earlier than first_seen_at.")
         return self

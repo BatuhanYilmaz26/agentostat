@@ -1,7 +1,9 @@
 """Pluggable PromptRegistryAdapter (Git Snapshots local/CI & Langfuse v2 prod)."""
 
 import asyncio
+import hashlib
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Protocol
@@ -64,10 +66,31 @@ class GitSnapshotPromptAdapter:
 
     def _resolve_safe(self, relative_path: str) -> Path:
         """Resolve a relative path and reject traversal outside the snapshot root."""
+        if any(
+            part.startswith(".") or ":" in part or not part
+            for part in relative_path.replace("\\", "/").split("/")
+        ):
+            raise PromptRegistryError("Path escapes snapshot root or references private files.")
         target = (self._root / relative_path).resolve()
         if not target.is_relative_to(self._root):
             raise PromptRegistryError(f"Path '{relative_path}' escapes snapshot root.")
         return target
+
+    def _read(self, name: str) -> str:
+        target = self._resolve_safe(name)
+        try:
+            if re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", self._revision):
+                relative = target.relative_to(self._root).as_posix()
+                return subprocess.run(
+                    ["git", "cat-file", "blob", f"{self._revision}:./{relative}"],
+                    cwd=self._root,
+                    capture_output=True,
+                    check=True,
+                    timeout=5,
+                ).stdout.decode("utf-8")
+            return target.read_text(encoding="utf-8")
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+            raise PromptRegistryError(f"Cannot read snapshot file {name!r}") from exc
 
     async def aclose(self) -> None:
         return None
@@ -79,13 +102,12 @@ class GitSnapshotPromptAdapter:
         label: str = "production",
         version: int | None = None,
     ) -> PromptVersion:
-        target = self._resolve_safe(name)
-        if not target.is_file():
-            raise PromptRegistryError(f"Prompt file '{name}' not found under snapshot root.")
-        content = await asyncio.to_thread(target.read_text, encoding="utf-8")
+        if version is not None or label != "production":
+            raise PromptRegistryError("Select the Git revision when opening the snapshot.")
+        content = await asyncio.to_thread(self._read, name)
         return PromptVersion(
             name=name,
-            version=str(version) if version is not None else self._revision,
+            version=self._revision,
             content=content,
             label=label,
             source_path=name,
@@ -93,17 +115,28 @@ class GitSnapshotPromptAdapter:
 
     async def publish_staging(self, name: str, content: str) -> PromptVersion:
         """Stage a GEPA candidate under `.staging/` without mutating live files."""
-        staged_rel = f".staging/{name.lstrip('/')}"
-        target = self._resolve_safe(staged_rel)
+        self._resolve_safe(name)
+        if not content.strip():
+            raise PromptRegistryError("Empty staging content.")
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        staged_rel = f".staging/{digest}/{name}"
+        target = (self._root / staged_rel).resolve()
+        if not target.is_relative_to(self._root / ".staging" / digest):
+            raise PromptRegistryError("Staging path escapes its snapshot.")
 
         def _write() -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            try:
+                with target.open("x", encoding="utf-8", newline="") as out:
+                    out.write(content)
+            except FileExistsError:
+                if target.read_bytes() != content.encode():
+                    raise PromptRegistryError("Staging digest conflict.") from None
 
         await asyncio.to_thread(_write)
         return PromptVersion(
             name=name,
-            version=f"{self._revision}-staged",
+            version=digest,
             content=content,
             label="staging",
             source_path=staged_rel,
@@ -116,10 +149,7 @@ class GitSnapshotPromptAdapter:
             raise PromptRegistryError(f"Invalid code anchor format: '{anchor}'.")
         rel_path, start_str, end_str = match.group(1), match.group(2), match.group(3)
         start_line, end_line = int(start_str), int(end_str)
-        target = self._resolve_safe(rel_path)
-        if not target.is_file():
-            raise PromptRegistryError(f"Anchor target '{rel_path}' does not exist in snapshot.")
-        lines = target.read_text(encoding="utf-8").splitlines()
+        lines = self._read(rel_path).splitlines()
         if start_line < 1 or end_line < start_line or end_line > len(lines):
             raise PromptRegistryError(
                 f"Anchor '{anchor}' out of bounds for '{rel_path}' ({len(lines)} lines)."
@@ -170,14 +200,21 @@ class LangfusePromptAdapter:
         if cached is not None and (now - cached[0]) < self._cache_ttl:
             return cached[1]
 
-        params: dict[str, str | int] = {"version": version} if version is not None else {
-            "label": label
-        }
+        params: dict[str, str | int] = (
+            {"version": version} if version is not None else {"label": label}
+        )
         encoded_name = quote(name, safe="")
         try:
             resp = await self._client.get(f"/api/public/v2/prompts/{encoded_name}", params=params)
             resp.raise_for_status()
             data: dict[str, Any] = resp.json()
+            if (
+                not isinstance(data, dict)
+                or data.get("name") != name
+                or type(data.get("version")) is not int
+                or (version is not None and version != data["version"])
+            ):
+                raise PromptRegistryError("Unexpected prompt identity.")
             prompt_text = data["prompt"]
             if not isinstance(prompt_text, str):
                 raise PromptRegistryError(f"Expected text prompt for '{name}', got structured.")
@@ -189,10 +226,10 @@ class LangfusePromptAdapter:
             )
             self._cache[cache_key] = (now, result)
             return result
-        except (httpx.HTTPError, KeyError, ValueError, PromptRegistryError) as exc:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, PromptRegistryError) as exc:
             if cached is not None:
                 return cached[1]
-            if self._fallback is not None:
+            if self._fallback is not None and label == "production" and version is None:
                 return await self._fallback.get_prompt(name, label=label, version=version)
             raise PromptRegistryError(f"Langfuse prompt fetch failed for '{name}': {exc}") from exc
 
@@ -208,13 +245,20 @@ class LangfusePromptAdapter:
             resp = await self._client.post("/api/public/v2/prompts", json=payload)
             resp.raise_for_status()
             data: dict[str, Any] = resp.json()
+            if (
+                not isinstance(data, dict)
+                or data.get("name") != name
+                or type(data.get("version")) is not int
+            ):
+                raise PromptRegistryError("Invalid staging response")
+            self._cache.pop((name, "label:staging"), None)
             return PromptVersion(
-                name=str(data.get("name", name)),
+                name=name,
                 version=str(data["version"]),
                 content=content,
                 label="staging",
             )
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise PromptRegistryError(f"Langfuse staging publish failed for '{name}': {exc}") from (
                 exc
             )

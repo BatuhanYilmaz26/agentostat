@@ -1,7 +1,8 @@
 """OpenTelemetry GenAI (`gen_ai.*`) instrumentation and SessionTrajectory normalizer."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -42,6 +43,7 @@ class SessionTrajectory(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    tenant_id: str | None = None
     conversation_id: str = Field(min_length=1)
     agent_revision: str | None = None
     kb_version: str | None = None
@@ -91,6 +93,29 @@ def current_traceparent() -> str | None:
     carrier: dict[str, str] = {}
     TraceContextTextMapPropagator().inject(carrier)
     return carrier.get("traceparent")
+
+
+@contextmanager
+def operation_span(
+    tracer: Tracer,
+    name: str,
+    context: InteractionContext,
+    *,
+    parent: str | None = None,
+) -> Iterator[Span]:
+    """Stamp errors without exporting exception text, stack locals or model inputs."""
+    remote = TraceContextTextMapPropagator().extract({"traceparent": parent}) if parent else None
+    with tracer.start_as_current_span(
+        name, context=remote, record_exception=False, set_status_on_exception=False
+    ) as span:
+        span.set_attributes(context.to_otel_attributes())
+        try:
+            yield span
+        except Exception as exc:
+            span.set_attribute("error.type", type(exc).__name__)
+            span.set_status(StatusCode.ERROR)
+            span.add_event("exception", {"exception.type": type(exc).__name__})
+            raise
 
 
 def populate_retrieval_span(
@@ -148,10 +173,7 @@ def record_tool_span(
 
 def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTrajectory]:
     """Group OpenTelemetry `ReadableSpan` objects by `gen_ai.conversation.id`."""
-    grouped: dict[str, list[NormalizedSpan]] = {}
-    revisions: dict[str, str] = {}
-    kb_versions: dict[str, str] = {}
-
+    records: list[tuple[str, NormalizedSpan]] = []
     for raw in spans:
         if raw.context is None:
             continue
@@ -176,21 +198,28 @@ def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTraje
             status=status,
             attributes=attrs,
         )
-        grouped.setdefault(conv_id, []).append(normalized)
-        if "agent.revision" in attrs:
-            revisions[conv_id] = str(attrs["agent.revision"])
-        if "kb.version" in attrs:
-            kb_versions[conv_id] = str(attrs["kb.version"])
+        records.append((conv_id, normalized))
+    return group_spans(records)
 
-    trajectories: list[SessionTrajectory] = []
-    for conv_id, session_spans in grouped.items():
-        ordered = sorted(session_spans, key=lambda s: s.start_time_ns)
-        trajectories.append(
-            SessionTrajectory(
-                conversation_id=conv_id,
-                agent_revision=revisions.get(conv_id),
-                kb_version=kb_versions.get(conv_id),
-                spans=ordered,
-            )
+
+def group_spans(records: Sequence[tuple[str, NormalizedSpan]]) -> list[SessionTrajectory]:
+    """Never merge tenants or attribute a mixed-revision session to one deployment."""
+    groups: dict[tuple[str | None, str], list[NormalizedSpan]] = {}
+    for conv_id, span in records:
+        tenant = span.attributes.get("tenant.id")
+        groups.setdefault((tenant, conv_id), []).append(span)
+
+    def common(items: list[NormalizedSpan], key: str) -> str | None:
+        values = {str(s.attributes[key]) for s in items if s.attributes.get(key)}
+        return next(iter(values)) if len(values) == 1 else None
+
+    return [
+        SessionTrajectory(
+            tenant_id=tenant,
+            conversation_id=conv,
+            agent_revision=common(items, "agent.revision"),
+            kb_version=common(items, "kb.version"),
+            spans=sorted(items, key=lambda span: (span.start_time_ns, span.span_id)),
         )
-    return trajectories
+        for (tenant, conv), items in groups.items()
+    ]

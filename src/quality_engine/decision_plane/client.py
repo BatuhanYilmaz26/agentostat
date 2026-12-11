@@ -1,5 +1,7 @@
 """Async HTTP client for LiteLLM's provider-agnostic `/v1/decisions` route."""
 
+import asyncio
+import math
 import time
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -90,25 +92,54 @@ class DecisionBatchResponse(BaseModel):
     cost_usd: float = Field(default=0.0, ge=0.0)
 
 
-def _normalize_answer(raw: dict[str, Any]) -> DecisionAnswer:
-    """Flatten LiteLLM's wire `probabilities` list into a label -> probability mapping."""
-    q_type = raw["type"]
-    probs: dict[str, float] = {}
-    if q_type == "predicate":
-        yes_prob = float(raw["probability"])
-        probs = {"true": yes_prob, "false": max(0.0, round(1.0 - yes_prob, 6))}
-    else:
-        for item in raw.get("probabilities", []):
-            key = str(item["label"]) if "label" in item else str(item["value"])
-            probs[key] = float(item["probability"])
+def _number(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("Expected a JSON number.")
+    if not math.isfinite(value):
+        raise ValueError("Non-finite decision value.")
+    return float(value)
 
+
+def _normalize_answer(raw: dict[str, Any], question: DecisionQuestion) -> DecisionAnswer:
+    """Bind each answer to its requested schema before any policy is evaluated."""
+    if raw["type"] != question.type:
+        raise ValueError("Mismatched answer type.")
+    if isinstance(question, PredicateQuestion):
+        p = _number(raw["probability"])
+        return DecisionAnswer(
+            type="predicate",
+            name=question.name,
+            probability=p,
+            probabilities={"true": p, "false": 1.0 - p},
+        )
+
+    choices = isinstance(question, ChoiceQuestion)
+    expected = (
+        [str(option.value) for option in question.choices]
+        if isinstance(question, ChoiceQuestion)
+        else [level.label for level in question.levels]
+    )
+    probs: dict[str, float] = {}
+    if not isinstance(raw["probabilities"], list):
+        raise ValueError("Expected a probability list.")
+    for item in raw["probabilities"]:
+        label = str(item["value"] if choices else item["label"])
+        p = _number(item["probability"])
+        if label in probs or not 0 <= p <= 1:
+            raise ValueError("Duplicate or invalid probability.")
+        probs[label] = p
+    if set(expected) != probs.keys() or not math.isclose(sum(probs.values()), 1, abs_tol=1e-4):
+        raise ValueError("Incomplete probability distribution.")
+    if choices and (
+        type(raw["choice"]) not in (str, bool) or probs[str(raw["choice"])] != max(probs.values())
+    ):
+        raise ValueError("Choice contradicts distribution.")
     return DecisionAnswer(
-        type=q_type,
-        name=str(raw["name"]),
-        probability=float(raw["probability"]) if "probability" in raw else None,
-        choice=raw.get("choice"),
-        score=float(raw["score"]) if "score" in raw else None,
-        confidence=float(raw["confidence"]) if "confidence" in raw else None,
+        type=question.type,
+        name=question.name,
+        choice=raw["choice"] if choices else None,
+        score=None if choices else _number(raw["score"]),
+        confidence=_number(raw["confidence"]),
         probabilities=probs,
     )
 
@@ -120,9 +151,10 @@ class DecisionClient:
         self,
         base_url: str,
         api_key: str,
-        timeout_seconds: float = 2.0,
+        timeout_seconds: float = 0.4,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
+        self._timeout_seconds = timeout_seconds
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
@@ -156,12 +188,17 @@ class DecisionClient:
     ) -> DecisionBatchResponse:
         """Evaluate 1-128 typed System 1 questions in a single parallel pass."""
         normalized_model = model.strip()
-        if normalized_model.lower() == "latest" or normalized_model.lower().endswith(
-            ("-latest", ":latest")
+        if (
+            not normalized_model
+            or normalized_model.lower() == "latest"
+            or normalized_model.lower().endswith(("-latest", ":latest"))
         ):
             raise ValueError(f"Mutable model alias '{model}' is forbidden for System 1 gates.")
         if not 1 <= len(questions) <= 128:
             raise ValueError("LiteLLM /v1/decisions requires between 1 and 128 questions.")
+
+        if len({q.name for q in questions}) != len(questions):
+            raise ValueError("Question names must be unique.")
 
         payload: dict[str, Any] = {
             "model": normalized_model,
@@ -172,30 +209,49 @@ class DecisionClient:
                     "content": [{"type": "input_text", "text": input_text}],
                 }
             ],
-            "questions": [q.model_dump(exclude_none=True) for q in questions],
+            "questions": [q.model_dump(mode="json", exclude_none=True) for q in questions],
         }
         headers = {"traceparent": traceparent} if traceparent else None
 
         start = time.perf_counter()
         try:
-            response = await self._client.post("/v1/decisions", json=payload, headers=headers)
+            # HTTPX timeouts are per operation. Bound total wall time across network phases.
+            async with asyncio.timeout(self._timeout_seconds):
+                response = await self._client.post("/v1/decisions", json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             raise DecisionClientError(f"Decision gateway call failed: {exc}") from exc
         latency_ms = (time.perf_counter() - start) * 1000.0
 
         try:
-            cost_header = response.headers.get("x-litellm-response-cost", "0.0")
-            cost_usd = max(0.0, float(cost_header))
-            answers = {
-                ans.name: ans for ans in (_normalize_answer(item) for item in data["answers"])
-            }
+            if not isinstance(data, dict) or not isinstance(data["answers"], list):
+                raise ValueError("Expected a decision batch.")
+            returned_model = data.get("model", normalized_model)
+            if (
+                not isinstance(returned_model, str)
+                or not returned_model.strip()
+                or (
+                    returned_model.strip().lower().endswith(("-latest", ":latest", "/latest"))
+                    or returned_model.strip().lower() == "latest"
+                )
+            ):
+                raise ValueError("Invalid gateway model.")
+            cost_usd = float(response.headers.get("x-litellm-response-cost", "0"))
+            if not math.isfinite(cost_usd) or cost_usd < 0:
+                raise ValueError("Invalid cost.")
+            answers = {}
+            pending = {q.name: q for q in questions}
+            for item in data["answers"]:
+                question = pending.pop(item["name"])
+                answers[question.name] = _normalize_answer(item, question)
+            if pending:
+                raise ValueError("Missing decision answers.")
             return DecisionBatchResponse(
-                model=str(data.get("model", normalized_model)),
+                model=returned_model.strip(),
                 answers=answers,
                 latency_ms=latency_ms,
                 cost_usd=cost_usd,
             )
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise DecisionClientError(f"Malformed /v1/decisions response: {exc}") from exc

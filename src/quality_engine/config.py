@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     kb_version: str = "kb-v1"
 
     # Unified model gateway (LiteLLM Proxy serving /v1/decisions & /v1/chat/completions)
+    decision_timeout_seconds: float = Field(default=0.4, gt=0, allow_inf_nan=False)
+    sidecar_base_url: str = "http://127.0.0.1:8001"
+    mcp_url: str = "http://127.0.0.1:8002/mcp"
+    rag_backend: Literal["memory", "postgres"] = "memory"
     litellm_base_url: str = "http://localhost:4000"
     litellm_api_key: SecretStr = SecretStr("sk-local-dev")
 
@@ -61,12 +65,15 @@ class Settings(BaseSettings):
         "decision_gate_primary",
         "decision_gate_calibrated",
         "decision_gate_judge",
+        "system2_tier_fast",
+        "system2_tier_balanced",
+        "system2_tier_frontier",
     )
     @classmethod
     def reject_mutable_aliases(cls, value: str) -> str:
         """Block unpinned aliases like `jev-latest` that silently shift gate probabilities."""
         normalized = value.strip().lower()
-        if normalized == "latest" or normalized.endswith(("-latest", ":latest")):
+        if not normalized or normalized == "latest" or normalized.endswith(("-latest", ":latest")):
             raise ValueError(
                 f"Mutable model alias '{value}' is forbidden for System 1 gates; pin a version."
             )
@@ -75,6 +82,12 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_adapter_credentials(self) -> Self:
         """Fail fast at startup if Langfuse is enabled without non-empty credentials."""
+        if self.environment != "local" and (
+            self.litellm_api_key.get_secret_value().strip().startswith("sk-local-dev")
+            or not self.litellm_api_key.get_secret_value().strip()
+            or self.agent_revision.strip() in {"", "dev-local"}
+        ):
+            raise ValueError("Set a deployment revision and gateway key outside local mode.")
         uses_langfuse = (
             self.telemetry_backend == "langfuse" or self.prompt_registry_backend == "langfuse"
         )

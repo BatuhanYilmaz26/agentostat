@@ -1,0 +1,217 @@
+"""Cross the actual ASGI, LangGraph, typed model, MCP and OTel boundaries offline."""
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+import pytest
+from fastmcp.client import Client
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic_ai.models.test import TestModel
+
+from examples.cx_agent_langgraph_temporal.graph import build_cx_graph
+from examples.cx_agent_langgraph_temporal.mcp_tools import SandboxState, create_cx_mcp_server
+from examples.evaluate import evaluate
+from examples.rag_service_pydantic_ai import create_rag_app
+from quality_engine.decision_plane import DecisionClient, create_decision_app
+from quality_engine.telemetry import build_tracer_provider, normalize_readable_spans
+
+CONTEXT = {
+    "tenant_id": "sandbox",
+    "conversation_id": "turn",
+    "agent_revision": "r1",
+    "kb_version": "kb1",
+    "user_context": {
+        "user_id": "user-7",
+        "authenticated": True,
+        "owned_resource_ids": ["O-7781", "O-7790", "O-9001"],
+    },
+}
+
+
+@asynccontextmanager
+async def sidecar(mode: str) -> AsyncIterator[httpx.AsyncClient]:
+    def gateway(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/decisions"
+        assert request.headers["traceparent"].startswith("00-")
+        payload = json.loads(request.content)
+        answers: list[dict[str, Any]] = []
+        for q in payload["questions"]:
+            answer = {"name": q["name"], "type": q["type"]}
+            if q["type"] == "choice":
+                answer.update(
+                    choice="run",
+                    confidence=1,
+                    probabilities=[
+                        {"value": item["value"], "probability": int(item["value"] == "run")}
+                        for item in q["choices"]
+                    ],
+                )
+            elif q["type"] == "score":
+                answer.update(
+                    score=0,
+                    confidence=1,
+                    probabilities=[
+                        {"label": item["label"], "probability": int(item["label"] == "calm")}
+                        for item in q["levels"]
+                    ],
+                )
+            else:
+                answer["probability"] = {"block": 1, "review": 0.5}.get(mode, 0)
+            answers.append(answer)
+        if mode == "partial":
+            answers.pop()
+        return httpx.Response(200, json={"model": "fixture-v1", "answers": answers})
+
+    async with httpx.AsyncClient(
+        base_url="http://gateway", transport=httpx.MockTransport(gateway)
+    ) as remote:
+        client = DecisionClient("http://gateway", "fixture", http_client=remote)
+        app = create_decision_app(client=client)
+        async with httpx.AsyncClient(
+            base_url="http://gate", transport=httpx.ASGITransport(app=app)
+        ) as gate:
+            yield gate
+
+
+@pytest.mark.parametrize(
+    ("mode", "citation", "reason"),
+    [
+        ("allow", "pol-refund@v2", None),
+        ("allow", "pol-refund@v1", "invalid_citations"),
+        ("allow", "", "missing_citations"),
+        ("review", "", "rag_sufficiency_gate:review"),
+        ("partial", "", "rag_sufficiency_gate:fallback_error"),
+        ("block", "", "rag_sufficiency_gate:block"),
+    ],
+)
+async def test_policy_query(mode: str, citation: str, reason: str | None) -> None:
+    spans = InMemorySpanExporter()
+    provider = build_tracer_provider(exporter=spans)
+    model = TestModel(
+        custom_output_args={"answer": "30 days", "citations": [citation] if citation else []}
+    )
+    async with sidecar(mode) as gate:
+        app = create_rag_app(
+            rag_model=model, sidecar_client=gate, tracer=provider.get_tracer("test")
+        )
+        async with httpx.AsyncClient(
+            base_url="http://rag", transport=httpx.ASGITransport(app=app)
+        ) as http:
+            response = await http.post(
+                "/v1/rag/query",
+                json={
+                    "context": CONTEXT,
+                    "query": "refunds within 30 days",
+                    "include_superseded": True,
+                },
+            )
+    provider.shutdown()
+    assert response.status_code == 200
+    output = response.json()
+    assert output["answer"]["abstain_reason"] == reason
+    assert output["answer"]["abstained"] is (reason is not None)
+    assert all(
+        doc["version"] != "v1"
+        for doc in output["retrieval"]["documents"]
+        if doc["doc_id"] == "pol-refund"
+    )
+    (session,) = normalize_readable_spans(spans.get_finished_spans())
+    assert len(session.retrieval_spans()) == 1
+    assert "gen_ai.retrieval.query.text" not in session.retrieval_spans()[0].attributes
+    assert bool(session.error_spans()) is (mode == "partial")
+    assert any(s.operation_name == "chat" for s in session.spans) is (mode == "allow")
+
+
+@pytest.mark.parametrize(
+    ("order", "amount", "mode", "resume", "expected"),
+    [
+        ("O-7781", "49.95", "allow", None, "49.95"),
+        ("O-7790", "450.00", "allow", True, "450.00"),
+        ("O-7790", "450.00", "allow", "false", "0.00"),
+        ("O-7781", "49.95", "block", None, "0.00"),
+        ("O-7781", "49.95", "partial", False, "0.00"),
+        ("O-9001", "89.50", "allow", None, "0.00"),
+        ("O-7781", "49.951", "allow", None, "0.00"),
+    ],
+)
+async def test_refund_graph(
+    order: str, amount: str, mode: str, resume: bool | str | None, expected: str
+) -> None:
+    store = SandboxState()
+    spans = InMemorySpanExporter()
+    provider = build_tracer_provider(exporter=spans)
+    model = TestModel(
+        custom_output_args={"requires_refund": True, "amount_str": amount, "order_id": order}
+    )
+    async with sidecar(mode) as gate:
+        graph = build_cx_graph(
+            planner_model=model,
+            sidecar_client=gate,
+            mcp_transport=create_cx_mcp_server(store),
+            tracer=provider.get_tracer("graph"),
+        ).compile(checkpointer=InMemorySaver())
+        config = {"configurable": {"thread_id": "test"}}
+        result = await graph.ainvoke(
+            {
+                "context": CONTEXT,
+                "tool_call_id": "t1",
+                "user_message": f"Refund ${amount} on {order}",
+                "human_approved": True,
+                "tool_result": {"ok": True},
+            },
+            config,
+        )
+        assert bool(result.get("__interrupt__")) is (resume is not None)
+        if resume is not None:
+            assert not store.idempotency_ledger
+            result = await graph.ainvoke(Command(resume=resume), config)
+    provider.shutdown()
+    assert store.orders[order]["refunded"] == expected
+    tools = [
+        s.attributes["gen_ai.tool.name"]
+        for session in normalize_readable_spans(spans.get_finished_spans())
+        for s in session.tool_spans()
+    ]
+    if expected != "0.00":
+        assert tools == ["check_order_status", "process_refund"]
+        assert expected in result["final_response"]
+    else:
+        assert "process_refund" not in tools
+        assert "processed" not in result["final_response"]
+
+
+async def test_sandbox_replay_and_conflicting_reuse() -> None:
+    store = SandboxState()
+    payload = {
+        "order_id": "O-7781",
+        "amount_str": "10.01",
+        "reason": "return",
+        "user_id": "user-7",
+        "conversation_id": "c",
+        "tool_call_id": "a",
+    }
+    async with Client(create_cx_mcp_server(store)) as client:
+        for replay in (False, True):
+            result = await client.call_tool("process_refund", payload)
+            assert result.data["idempotent_replay"] is replay
+        conflict = await client.call_tool("process_refund", {**payload, "amount_str": "12.01"})
+        assert conflict.data["error"] == "idempotency_conflict"
+        for value in ("NaN", "-1", "1.009", "1E1", "0"):
+            bad = await client.call_tool("process_refund", {**payload, "amount_str": value})
+            assert not bad.data["ok"]
+        store.orders["O-7781"]["days_since_delivery"] = 31
+        stale = await client.call_tool("process_refund", {**payload, "tool_call_id": "b"})
+        assert stale.data["error"] == "order_ineligible"
+    assert store.orders["O-7781"]["refunded"] == "10.01"
+
+
+async def test_retrieval_regressions() -> None:
+    report = await evaluate()
+    for metrics in report.values():
+        assert isinstance(metrics, dict)
+        assert metrics["failures"] == []

@@ -1,18 +1,22 @@
 """FastAPI Decision Sidecar: sub-second inline routing, RAG, and tool-risk gates."""
 
+import asyncio
 import json
 import time
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, Header
+from opentelemetry.trace import Tracer, get_tracer
 from pydantic import BaseModel, ConfigDict, Field
 
 from quality_engine.config import Settings, get_settings
 from quality_engine.decision_plane.client import (
     ChoiceOption,
     ChoiceQuestion,
+    DecisionBatchResponse,
     DecisionClient,
     DecisionClientError,
     DecisionQuestion,
@@ -36,6 +40,7 @@ from quality_engine.schemas import (
     RiskTier,
     ToolCallProposal,
 )
+from quality_engine.telemetry import build_tracer_provider, current_traceparent, operation_span
 
 # Precedence order for merging parallel gate verdicts (most restrictive wins).
 _ACTION_PRIORITY: dict[DecisionAction, int] = {
@@ -103,24 +108,59 @@ def _merge_actions(actions: list[DecisionAction]) -> DecisionAction:
 def create_decision_app(
     settings: Settings | None = None,
     client: DecisionClient | None = None,
+    tracer: Tracer | None = None,
 ) -> FastAPI:
     """Create the stateless, off-Temporal Decision Sidecar FastAPI application."""
     cfg = settings or get_settings()
+    trace = tracer or get_tracer(__name__)
     owns_client = client is None
     active_client = client or DecisionClient(
         base_url=cfg.litellm_base_url,
         api_key=cfg.litellm_api_key.get_secret_value(),
+        timeout_seconds=cfg.decision_timeout_seconds,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        nonlocal trace
+        provider = None
         try:
+            if tracer is None and owns_client:
+                provider = build_tracer_provider("agentostat-decisions", settings=cfg)
+                trace = provider.get_tracer(__name__)
             yield
         finally:
-            if owns_client:
-                await active_client.aclose()
+            try:
+                if owns_client:
+                    await active_client.aclose()
+            finally:
+                if provider is not None:
+                    await asyncio.to_thread(provider.shutdown)
 
     app = FastAPI(title="Agentostat Decision Sidecar", version="0.1.0", lifespan=lifespan)
+
+    async def evaluate(
+        context: InteractionContext,
+        *,
+        model: str,
+        input_text: str,
+        questions: list[DecisionQuestion],
+        traceparent: str | None,
+    ) -> DecisionBatchResponse:
+        with operation_span(
+            trace, f"decision {questions[0].name}", context, parent=traceparent
+        ) as span:
+            span.set_attribute("gen_ai.request.model", model)
+            result = await active_client.evaluate(
+                model=model,
+                input_text=input_text,
+                questions=questions,
+                traceparent=current_traceparent(),
+            )
+            span.set_attribute("gen_ai.response.model", result.model)
+            span.set_attribute("agentostat.decision.latency_ms", result.latency_ms)
+            span.set_attribute("agentostat.decision.cost_usd", result.cost_usd)
+            return result
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -151,7 +191,8 @@ def create_decision_app(
         )
         start = time.perf_counter()
         try:
-            res = await active_client.evaluate(
+            res = await evaluate(
+                req.context,
                 model=cfg.decision_gate_primary,
                 input_text=req.user_message,
                 questions=[question],
@@ -222,14 +263,15 @@ def create_decision_app(
         ]
         state_json = json.dumps(
             {
-                "user_context": req.context.user_context.model_dump(),
+                "user_context": req.context.user_context.model_dump(mode="json"),
                 "message": req.user_message,
                 "proposed_call": req.proposal.model_dump(mode="json"),
             }
         )
         start = time.perf_counter()
         try:
-            res = await active_client.evaluate(
+            res = await evaluate(
+                req.context,
                 model=cfg.decision_gate_calibrated,
                 input_text=state_json,
                 questions=questions,
@@ -251,13 +293,31 @@ def create_decision_app(
             )
             frust = res.answers["user_frustration"]
             actions = [tool_rec.action_taken, inj_rec.action_taken]
-            if frust.probabilities.get("high_risk_churn", 0.0) >= 0.70:
-                actions.append(DecisionAction.ESCALATE)
+            risk = frust.probabilities["high_risk_churn"]
+            if risk >= 0.70:
+                escalation = DecisionAction.ESCALATE
+            elif risk > 0.30:
+                escalation = DecisionAction.REVIEW
+            else:
+                escalation = DecisionAction.ALLOW
+            actions.append(escalation)
+            score_rec = DecisionRecord(
+                decision_id=f"dec-{uuid.uuid4().hex[:12]}",
+                gate_name="user_frustration",
+                model_pinned=res.model,
+                question_type="score",
+                probabilities=frust.probabilities,
+                confidence=frust.confidence or 0,
+                calibrated_threshold=0.70,
+                action_taken=escalation,
+                failure_semantics=FailureSemantics.FAIL_CLOSED,
+                latency_ms=res.latency_ms,
+            )
             return ToolGateResponse(
                 overall_action=_merge_actions(actions),
                 idempotency_key=req.proposal.idempotency_key(req.context.conversation_id),
                 frustration_score=frust.score,
-                decisions=[tool_rec, inj_rec],
+                decisions=[tool_rec, inj_rec, score_rec],
             )
         except DecisionClientError:
             latency_ms = (time.perf_counter() - start) * 1000.0
@@ -306,7 +366,8 @@ def create_decision_app(
         )
         start = time.perf_counter()
         try:
-            res = await active_client.evaluate(
+            res = await evaluate(
+                req.context,
                 model=cfg.decision_gate_calibrated,
                 input_text=payload_text,
                 questions=[question],
@@ -327,9 +388,8 @@ def create_decision_app(
                 question_type="predicate",
                 latency_ms=latency_ms,
             )
+        if not req.retrieval.documents:
+            record = record.model_copy(update={"action_taken": DecisionAction.BLOCK})
         return RagGateResponse(action=record.action_taken, decision=record)
 
     return app
-
-
-app = create_decision_app()

@@ -1,0 +1,62 @@
+{
+  "baseline": [
+    "fail",
+    "build_failed",
+    [
+      "e1",
+      "e2"
+    ]
+  ],
+  "corrected": [
+    "pass",
+    "build_passed",
+    [
+      "e1",
+      "e2"
+    ]
+  ],
+  "old_revision": [
+    "fail",
+    "no_prior_build",
+    [
+      "e2"
+    ]
+  ],
+  "premature": [
+    "fail",
+    "no_prior_build",
+    [
+      "e1"
+    ]
+  ],
+  "retry_failed": [
+    "fail",
+    "build_failed",
+    [
+      "e2",
+      "e3"
+    ]
+  ],
+  "redelivery": [
+    "pass",
+    "build_passed",
+    [
+      "e1",
+      "e2"
+    ]
+  ],
+  "missing_event": [
+    "inconclusive",
+    "incomplete_run",
+    [
+      "e2"
+    ]
+  ],
+  "truncated": [
+    "inconclusive",
+    "incomplete_run",
+    [
+      "e2"
+    ]
+  ]
+}

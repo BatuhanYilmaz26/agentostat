@@ -1,11 +1,53 @@
-# Environment & secrets (CRITICAL for public GitHub repos)
+# Only the repository's synthetic environment template is public.
 .env
 .env.*
-!.env.example
+!/.env.example
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.tfstate*
+*.tfvars
+.npmrc
+.pypirc
+.netrc
+.aws/
+.ssh/
+secrets/
+credentials*.json
+service-account*.json
 
-# Local AI agent rules, skills, progress tracker & private architecture blueprint
+# Local workspace, private notes and release planning
 .agents/
-Dual-Loop & Tri-System AI Agent Quality Engine_ Architecting ToolGrad, AQuA, and JEV Decision Models in LangGraph.md
+.codex/
+.staging/
+.private/
+private/
+.local/
+*.private.*
+*.local.*
+AGENTS.md
+PRODUCT_STRATEGY*.md
+PROGRESS.md
+INTERVIEW_PREP*.md
+*blueprint*.md
+/Dual-Loop*.md
+/docs/implementation.md
+/docs/releasing.md
+
+# Captured evidence stays local. Publish only curated synthetic fixtures.
+artifacts/
+exports/
+traces/
+recordings/
+*.jsonl
+!/docs/contracts/cases.jsonl
+!/docs/contracts/candidate.jsonl
+*.log
+*.har
+*.dump
 
 # Python virtual environments & bytecode
 .venv/

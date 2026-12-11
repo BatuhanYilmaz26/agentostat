@@ -8,18 +8,22 @@ from pydantic import BaseModel, ConfigDict, Field
 class UserContext(BaseModel):
     """Caller identity and resource ownership used by System 1 authorization gates."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     user_id: str = Field(min_length=1)
     account_tier: str = "standard"
-    authenticated: bool = False
+    authenticated: bool = Field(default=False, strict=True)
     owned_resource_ids: list[str] = Field(default_factory=list)
 
 
 class InteractionContext(BaseModel):
     """Portable session metadata shared across HTTP gates, OTel spans, and RCA."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     tenant_id: str = Field(min_length=1)
     conversation_id: str = Field(min_length=1)
@@ -43,11 +47,13 @@ class InteractionContext(BaseModel):
 class RetrievedDocument(BaseModel):
     """Single retrieved knowledge chunk conforming to OTel `gen_ai.retrieval.documents`."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
-    doc_id: str = Field(min_length=1)
+    doc_id: str = Field(pattern=r"^[^@\s]+$")
     chunk_id: str = Field(min_length=1)
-    version: str = Field(min_length=1)
+    version: str = Field(pattern=r"^[^@\s]+$")
     score: float
     # Pass URI reference rather than raw chunk text to respect Temporal's 2 MB payload cap.
     content_ref: str | None = None
@@ -61,7 +67,9 @@ class RetrievedDocument(BaseModel):
 class RetrievalEvent(BaseModel):
     """Framework-agnostic RAG retrieval record mapped onto `gen_ai.retrieval` spans."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     query_text: str = Field(min_length=1)
     top_k: int = Field(ge=1)

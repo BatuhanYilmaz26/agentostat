@@ -145,6 +145,8 @@ async def test_route_endpoint_selects_tier_and_fails_open_on_outage() -> None:
                         "confidence": 0.84,
                         "probabilities": [
                             {"value": "multi_hop_rag", "probability": 0.84},
+                            {"value": "clarify", "probability": 0.0},
+                            {"value": "direct_answer", "probability": 0.0},
                             {"value": "single_hop_rag", "probability": 0.11},
                             {"value": "out_of_scope", "probability": 0.05},
                         ],
@@ -262,7 +264,11 @@ async def test_tool_gate_risk_threshold_injection_and_fail_closed() -> None:
                         "name": "user_frustration",
                         "score": 0.1,
                         "confidence": 0.9,
-                        "probabilities": [{"value": 0, "label": "calm", "probability": 0.95}],
+                        "probabilities": [
+                            {"value": 0, "label": "calm", "probability": 0.95},
+                            {"value": 1, "label": "mildly_annoyed", "probability": 0.0},
+                            {"value": 2, "label": "high_risk_churn", "probability": 0.05},
+                        ],
                     },
                 ],
             },

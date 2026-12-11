@@ -27,7 +27,7 @@ model_list:
     model_info:
       mode: evaluation
 
-  # --- System 2 Tier 1: Fast / Low-Cost Workhorse ($0.10/$0.50 per 1M — 75-85% of traffic) ---
+  # --- System 2 Tier 1: Fast / Low-Cost Workhorse ---
   - model_name: system2-fast
     litellm_params:
       model: anthropic/claude-haiku-5-5
@@ -40,7 +40,7 @@ model_list:
       api_key: os.environ/OPENAI_API_KEY
       timeout: 30
 
-  # --- System 2 Tier 2: Balanced Reasoning ($1.00-$1.50 in — multi-step tools, Stage 2 Review) ---
+  # --- System 2 Tier 2: Balanced Reasoning ---
   - model_name: system2-balanced
     litellm_params:
       model: openai/gpt-6.1-terra
@@ -53,7 +53,7 @@ model_list:
       api_key: os.environ/GEMINI_API_KEY
       timeout: 60
 
-  # --- System 2 Tier 3: Frontier Reasoning ($3-$4 in — GEPA reflection, Stage 4 Verify, RCA) ---
+  # --- System 2 Tier 3: Frontier Reasoning ---
   - model_name: system2-frontier
     litellm_params:
       model: gemini/gemini-4-neon
@@ -67,7 +67,7 @@ model_list:
       timeout: 120
 
 router_settings:
-  num_retries: 2
+  num_retries: 0  # Activity retries are owned by the worker.
   allowed_fails: 3
   cooldown_time: 30
   # Cross-provider automatic failover per tier (never falls back across risk-calibrated gates).

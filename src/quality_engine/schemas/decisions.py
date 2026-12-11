@@ -2,6 +2,7 @@
 
 from enum import StrEnum
 from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -32,10 +33,19 @@ class DecisionAction(StrEnum):
     LOG = "log"
 
 
+def mutation_key(conversation_id: str, tool_call_id: str) -> str:
+    """Encode separators so different ID pairs can never share a key."""
+    if not conversation_id.strip() or not tool_call_id.strip():
+        raise ValueError("Both mutation identifiers are required.")
+    return f"{quote(conversation_id, safe='')}:{quote(tool_call_id, safe='')}"
+
+
 class ToolCallProposal(BaseModel):
     """Proposed tool invocation inspected by Subsystem 1 before execution."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     tool_call_id: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
@@ -45,13 +55,15 @@ class ToolCallProposal(BaseModel):
 
     def idempotency_key(self, conversation_id: str) -> str:
         """Deterministic key `(conversation_id, tool_call_id)` preventing duplicate mutations."""
-        return f"{conversation_id}:{self.tool_call_id}"
+        return mutation_key(conversation_id, self.tool_call_id)
 
 
 class ToolExecutionEvent(BaseModel):
     """Completed or blocked tool-execution record mapped onto OTel `execute_tool` spans."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     tool_call_id: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
@@ -79,7 +91,9 @@ class ToolExecutionEvent(BaseModel):
 class DecisionRecord(BaseModel):
     """Audit-grade record of one calibrated System 1 decision-gate evaluation."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
     decision_id: str = Field(min_length=1)
     gate_name: str = Field(min_length=1)
@@ -87,6 +101,7 @@ class DecisionRecord(BaseModel):
     question_type: Literal["predicate", "noul", "choice", "score"]
     probabilities: dict[str, float] = Field(default_factory=dict)
     confidence: float = Field(ge=0.0, le=1.0)
+    fallback: bool = False
     calibrated_threshold: float = Field(ge=0.0, le=1.0)
     action_taken: DecisionAction
     failure_semantics: FailureSemantics
@@ -98,7 +113,7 @@ class DecisionRecord(BaseModel):
     def reject_mutable_model(cls, value: str) -> str:
         """Prevent mutable aliases from entering decision audit records."""
         normalized = value.strip().lower()
-        if normalized == "latest" or normalized.endswith(("-latest", ":latest")):
+        if not normalized or normalized == "latest" or normalized.endswith(("-latest", ":latest")):
             raise ValueError(f"Mutable model alias '{value}' is not allowed in DecisionRecord.")
         return value.strip()
 

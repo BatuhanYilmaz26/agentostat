@@ -14,7 +14,7 @@ from quality_engine.schemas import (
     RiskTier,
 )
 
-# Risk-scaled minimum probability required to act autonomously (Blueprint §3 Rule 2).
+# Illustrative choice thresholds. Calibrate per deployment before relying on them.
 DEFAULT_RISK_THRESHOLDS: dict[RiskTier, float] = {
     RiskTier.READ_ONLY: 0.67,
     RiskTier.REVERSIBLE_WRITE: 0.85,
@@ -29,23 +29,28 @@ def apply_temperature_scaling(
     temperature: float = 1.0,
 ) -> dict[str, float]:
     """Recalibrate a discrete probability distribution via single-parameter temperature scaling."""
-    if temperature <= 0.0:
+    if not math.isfinite(temperature) or temperature <= 0.0:
         raise ValueError(f"Temperature must be > 0.0, got {temperature}.")
-    if not probabilities or math.isclose(temperature, 1.0):
+    if any(not 0 <= p <= 1 for p in probabilities.values()) or not math.isclose(
+        sum(probabilities.values()), 1.0, abs_tol=1e-4
+    ):
+        raise ValueError("Expected a normalized probability distribution.")
+    if math.isclose(temperature, 1.0):
         return dict(probabilities)
 
     scaled_logits = {
-        label: math.log(max(prob, _PROB_EPSILON)) / temperature
-        for label, prob in probabilities.items()
+        label: math.log(max(prob, _PROB_EPSILON)) for label, prob in probabilities.items()
     }
     max_logit = max(scaled_logits.values())
-    exp_scores = {label: math.exp(logit - max_logit) for label, logit in scaled_logits.items()}
+    exp_scores = {
+        label: math.exp((logit - max_logit) / temperature) for label, logit in scaled_logits.items()
+    }
     total = sum(exp_scores.values())
     return {label: score / total for label, score in exp_scores.items()}
 
 
 def require_out_of_scope_choice(question: ChoiceQuestion) -> ChoiceQuestion:
-    """Enforce Blueprint §3 Rule 3: routing/gating classifiers must include `out_of_scope`."""
+    """Routing and gating classifiers must include `out_of_scope`."""
     values = {str(option.value) for option in question.choices}
     if "out_of_scope" not in values:
         raise ValueError(
@@ -70,6 +75,11 @@ class DecisionGatePolicy(BaseModel):
     @model_validator(mode="after")
     def validate_band_ordering(self) -> Self:
         """Ensure the uncertain band (low_threshold, high_threshold) is strictly ordered."""
+        if (
+            self.risk_tier != RiskTier.READ_ONLY
+            and self.failure_semantics == FailureSemantics.FAIL_OPEN
+        ):
+            raise ValueError("Write policies cannot fail open.")
         if self.low_threshold >= self.high_threshold:
             raise ValueError(
                 f"low_threshold ({self.low_threshold}) must be < "
@@ -86,7 +96,7 @@ class DecisionGatePolicy(BaseModel):
         failure_semantics: FailureSemantics | None = None,
         temperature: float = 1.0,
     ) -> Self:
-        """Build a risk-scaled gate policy using verified Blueprint threshold defaults."""
+        """Build a risk-scaled gate policy using the example thresholds."""
         default_failure = (
             FailureSemantics.FAIL_OPEN
             if risk_tier == RiskTier.READ_ONLY
@@ -115,7 +125,9 @@ def evaluate_predicate_gate(
         raise ValueError(f"Expected predicate answer, got '{answer.type}'.")
 
     calibrated = apply_temperature_scaling(answer.probabilities, policy.temperature)
-    p_true = calibrated.get("true", answer.probability or 0.0)
+    if calibrated.keys() != {"true", "false"}:
+        raise ValueError("Expected both predicate probabilities.")
+    p_true = calibrated["true"]
 
     if policy.failure_semantics == FailureSemantics.LOGGING_ONLY:
         action = DecisionAction.LOG
@@ -205,6 +217,7 @@ def handle_gateway_failure(
         model_pinned=model_pinned,
         question_type=question_type,
         probabilities={},
+        fallback=True,
         confidence=0.0,
         calibrated_threshold=policy.high_threshold,
         action_taken=fallback_map[policy.failure_semantics],

@@ -6,7 +6,7 @@ from typing import Any, Literal, Protocol
 import httpx
 
 from quality_engine.config import Settings, get_settings
-from quality_engine.telemetry.otel import NormalizedSpan, SessionTrajectory
+from quality_engine.telemetry.otel import NormalizedSpan, SessionTrajectory, group_spans
 
 _OPENINFERENCE_KIND_TO_OP: dict[str, str] = {
     "AGENT": "invoke_agent",
@@ -53,30 +53,34 @@ def _iso_to_ns(value: str | None) -> int:
     return int(dt.timestamp() * 1_000_000_000)
 
 
-def _group_records(
-    records: list[tuple[str, str | None, str | None, NormalizedSpan]],
-) -> list[SessionTrajectory]:
-    """Group `(conversation_id, agent_revision, kb_version, span)` rows into trajectories."""
-    grouped: dict[str, list[NormalizedSpan]] = {}
-    revisions: dict[str, str] = {}
-    kb_versions: dict[str, str] = {}
-
-    for conv_id, revision, kb_ver, span in records:
-        grouped.setdefault(conv_id, []).append(span)
-        if revision:
-            revisions[conv_id] = revision
-        if kb_ver:
-            kb_versions[conv_id] = kb_ver
-
-    return [
-        SessionTrajectory(
-            conversation_id=conv_id,
-            agent_revision=revisions.get(conv_id),
-            kb_version=kb_versions.get(conv_id),
-            spans=sorted(spans, key=lambda s: s.start_time_ns),
-        )
-        for conv_id, spans in grouped.items()
-    ]
+async def _fetch_rows(
+    client: httpx.AsyncClient,
+    path: str,
+    params: dict[str, str | int],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Read bounded pages and reject incomplete or looping cursors."""
+    if limit <= 0:
+        raise ValueError("Span limit must be positive.")
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    while len(rows) < limit:
+        params["limit"] = min(limit - len(rows), 100)
+        response = await client.get(path, params=params)
+        response.raise_for_status()
+        data = response.json()
+        page = data["data"]
+        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+            raise TelemetryStoreError("Invalid trace page.")
+        rows.extend(page)
+        cursor = data.get("next_cursor") or (data.get("meta") or {}).get("cursor")
+        if not cursor:
+            break
+        if not page or not isinstance(cursor, str) or cursor in seen:
+            raise TelemetryStoreError("Invalid telemetry cursor.")
+        seen.add(cursor)
+        params["cursor"] = cursor
+    return rows[:limit]
 
 
 class PhoenixTelemetryAdapter:
@@ -114,49 +118,49 @@ class PhoenixTelemetryAdapter:
             "sort": "start_time",
         }
         try:
-            resp = await self._client.get(
-                f"/v1/projects/{self._project_name}/spans",
-                params=params,
+            rows = await _fetch_rows(
+                self._client, f"/v1/projects/{self._project_name}/spans", params, limit
             )
-            resp.raise_for_status()
-            rows: list[dict[str, Any]] = resp.json().get("data", [])
-        except (httpx.HTTPError, ValueError) as exc:
-            raise TelemetryStoreError(f"Phoenix span query failed: {exc}") from exc
-
-        records: list[tuple[str, str | None, str | None, NormalizedSpan]] = []
-        for row in rows:
-            ctx = row.get("context", {})
-            attrs: dict[str, Any] = dict(row.get("attributes") or {})
-            trace_id = str(ctx["trace_id"])
-            conv_id = str(
-                attrs.get("gen_ai.conversation.id")
-                or attrs.get("session.id")
-                or f"trace-{trace_id}"
-            )
-            raw_kind = str(row.get("span_kind") or attrs.get("openinference.span.kind") or "")
-            op_name = attrs.get("gen_ai.operation.name") or _OPENINFERENCE_KIND_TO_OP.get(
-                raw_kind.upper()
-            )
-            raw_status = str(row.get("status_code", "OK")).upper()
-            status: Literal["ok", "error", "unset"] = (
-                "error" if raw_status == "ERROR" else ("ok" if raw_status == "OK" else "unset")
-            )
-            span = NormalizedSpan(
-                trace_id=trace_id,
-                span_id=str(ctx["span_id"]),
-                parent_span_id=str(row["parent_id"]) if row.get("parent_id") else None,
-                name=str(row["name"]),
-                operation_name=str(op_name) if op_name else None,
-                start_time_ns=_iso_to_ns(row.get("start_time")),
-                end_time_ns=_iso_to_ns(row.get("end_time")),
-                status=status,
-                attributes=attrs,
-            )
-            revision = str(attrs["agent.revision"]) if "agent.revision" in attrs else None
-            kb_ver = str(attrs["kb.version"]) if "kb.version" in attrs else None
-            records.append((conv_id, revision, kb_ver, span))
-
-        return _group_records(records)
+            records: list[tuple[str, NormalizedSpan]] = []
+            for row in rows:
+                ctx = row.get("context", {})
+                attrs: dict[str, Any] = dict(row.get("attributes") or {})
+                trace_id = str(ctx["trace_id"])
+                conv_id = str(
+                    attrs.get("gen_ai.conversation.id")
+                    or attrs.get("session.id")
+                    or f"trace-{trace_id}"
+                )
+                raw_kind = str(row.get("span_kind") or attrs.get("openinference.span.kind") or "")
+                op_name = attrs.get("gen_ai.operation.name") or _OPENINFERENCE_KIND_TO_OP.get(
+                    raw_kind.upper()
+                )
+                raw_status = str(row.get("status_code", "OK")).upper()
+                status: Literal["ok", "error", "unset"] = (
+                    "error" if raw_status == "ERROR" else ("ok" if raw_status == "OK" else "unset")
+                )
+                span = NormalizedSpan(
+                    trace_id=trace_id,
+                    span_id=str(ctx["span_id"]),
+                    parent_span_id=str(row["parent_id"]) if row.get("parent_id") else None,
+                    name=str(row["name"]),
+                    operation_name=str(op_name) if op_name else None,
+                    start_time_ns=_iso_to_ns(row.get("start_time")),
+                    end_time_ns=_iso_to_ns(row.get("end_time")),
+                    status=status,
+                    attributes=attrs,
+                )
+                records.append((conv_id, span))
+            return group_spans(records)
+        except (
+            httpx.HTTPError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+        ) as exc:
+            raise TelemetryStoreError("Failed to load telemetry page or span.") from exc
 
 
 class LangfuseTelemetryAdapter:
@@ -192,57 +196,58 @@ class LangfuseTelemetryAdapter:
             "fromStartTime": start_time.astimezone(UTC).isoformat(),
             "toStartTime": end_time.astimezone(UTC).isoformat(),
             "limit": limit,
-            "fields": "core,basic,io,metadata,model,prompt",
+            "fields": "core,basic,metadata,model,prompt",
         }
         try:
-            resp = await self._client.get("/api/public/v2/observations", params=params)
-            resp.raise_for_status()
-            rows: list[dict[str, Any]] = resp.json().get("data", [])
-        except (httpx.HTTPError, ValueError) as exc:
-            raise TelemetryStoreError(f"Langfuse v2 observations query failed: {exc}") from exc
+            rows = await _fetch_rows(self._client, "/api/public/v2/observations", params, limit)
+            records: list[tuple[str, NormalizedSpan]] = []
+            for row in rows:
+                meta: dict[str, Any] = dict(row.get("metadata") or {})
+                trace_id = str(row["traceId"])
+                conv_id = str(
+                    row.get("sessionId")
+                    or meta.get("gen_ai.conversation.id")
+                    or f"trace-{trace_id}"
+                )
+                obs_type = str(row.get("type", "")).upper()
+                op_name = meta.get("gen_ai.operation.name") or _LANGFUSE_TYPE_TO_OP.get(obs_type)
+                level = str(row.get("level", "DEFAULT")).upper()
+                status: Literal["ok", "error", "unset"] = "error" if level == "ERROR" else "ok"
 
-        records: list[tuple[str, str | None, str | None, NormalizedSpan]] = []
-        for row in rows:
-            meta: dict[str, Any] = dict(row.get("metadata") or {})
-            trace_id = str(row["traceId"])
-            conv_id = str(
-                row.get("sessionId")
-                or meta.get("gen_ai.conversation.id")
-                or f"trace-{trace_id}"
-            )
-            obs_type = str(row.get("type", "")).upper()
-            op_name = meta.get("gen_ai.operation.name") or _LANGFUSE_TYPE_TO_OP.get(obs_type)
-            level = str(row.get("level", "DEFAULT")).upper()
-            status: Literal["ok", "error", "unset"] = "error" if level == "ERROR" else "ok"
+                attrs: dict[str, Any] = dict(meta)
+                if row.get("version"):
+                    attrs.setdefault("agent.revision", row["version"])
+                for src_key, dst_key in [
+                    ("promptName", "prompt.name"),
+                    ("promptVersion", "prompt.version"),
+                ]:
+                    if row.get(src_key) is not None:
+                        attrs[dst_key] = row[src_key]
 
-            attrs: dict[str, Any] = dict(meta)
-            for src_key, dst_key in [
-                ("input", "langfuse.input"),
-                ("output", "langfuse.output"),
-                ("promptName", "prompt.name"),
-                ("promptVersion", "prompt.version"),
-            ]:
-                if row.get(src_key) is not None:
-                    attrs[dst_key] = row[src_key]
-
-            span = NormalizedSpan(
-                trace_id=trace_id,
-                span_id=str(row["id"]),
-                parent_span_id=(
-                    str(row["parentObservationId"]) if row.get("parentObservationId") else None
-                ),
-                name=str(row.get("name") or obs_type or "observation"),
-                operation_name=str(op_name) if op_name else None,
-                start_time_ns=_iso_to_ns(row.get("startTime")),
-                end_time_ns=_iso_to_ns(row.get("endTime")),
-                status=status,
-                attributes=attrs,
-            )
-            revision = str(meta.get("agent.revision") or row.get("version") or "") or None
-            kb_ver = str(meta["kb.version"]) if "kb.version" in meta else None
-            records.append((conv_id, revision, kb_ver, span))
-
-        return _group_records(records)
+                span = NormalizedSpan(
+                    trace_id=trace_id,
+                    span_id=str(row["id"]),
+                    parent_span_id=(
+                        str(row["parentObservationId"]) if row.get("parentObservationId") else None
+                    ),
+                    name=str(row.get("name") or obs_type or "observation"),
+                    operation_name=str(op_name) if op_name else None,
+                    start_time_ns=_iso_to_ns(row.get("startTime")),
+                    end_time_ns=_iso_to_ns(row.get("endTime")),
+                    status=status,
+                    attributes=attrs,
+                )
+                records.append((conv_id, span))
+            return group_spans(records)
+        except (
+            httpx.HTTPError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+        ) as exc:
+            raise TelemetryStoreError("Failed to load telemetry page or span.") from exc
 
 
 def build_telemetry_store(settings: Settings | None = None) -> TelemetryStoreAdapter:

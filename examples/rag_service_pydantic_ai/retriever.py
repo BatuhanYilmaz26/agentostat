@@ -1,5 +1,6 @@
 """Hybrid policy retriever: offline BM25+dense RRF and Postgres pgvector+FTS RRF."""
 
+import asyncio
 import hashlib
 import math
 import re
@@ -113,6 +114,8 @@ def tokenize(text: str) -> list[str]:
 
 def hash_embed(text: str, dim: int = 64) -> list[float]:
     """Deterministic local unit-vector embedding via BLAKE2b signed feature hashing."""
+    if dim < 1:
+        raise ValueError("dim must be positive")
     vec = [0.0] * dim
     for token in tokenize(text):
         digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
@@ -136,9 +139,14 @@ class InMemoryHybridRetriever:
         *,
         embedder: Embedder | None = None,
         rrf_k: int = 60,
+        lexical_only: bool = False,
     ) -> None:
+        self._hashed = embedder is None
+        self._lexical_only = lexical_only
         self._chunks = list(chunks) if chunks is not None else default_policy_corpus()
         self._embedder: Embedder = embedder or hash_embed
+        if rrf_k < 1:
+            raise ValueError("rrf_k must be positive")
         self._rrf_k = rrf_k
         self._vectors = [self._embedder(c.text) for c in self._chunks]
         self._tokens = [tokenize(f"{c.doc_id} {c.text}") for c in self._chunks]
@@ -151,15 +159,15 @@ class InMemoryHybridRetriever:
         include_superseded: bool = False,
     ) -> list[tuple[PolicyChunk, float]]:
         indices = [
-            i
-            for i, c in enumerate(self._chunks)
-            if include_superseded or c.status == "active"
+            i for i, c in enumerate(self._chunks) if include_superseded or c.status == "active"
         ]
         if not indices or top_k <= 0:
             return []
 
         q_vec = self._embedder(query)
         q_tokens = tokenize(query)
+        if not q_tokens:
+            return []
 
         # Dense ranking via cosine similarity
         dense_ranked = sorted(
@@ -191,8 +199,16 @@ class InMemoryHybridRetriever:
         bm25_ranked = sorted(bm25_scores, key=lambda i: bm25_scores[i], reverse=True)
         bm25_rank = {idx: rank for rank, idx in enumerate(bm25_ranked, start=1)}
 
+        if self._lexical_only:
+            return [(self._chunks[i], bm25_scores[i]) for i in bm25_ranked[:top_k]]
+
         fused: list[tuple[PolicyChunk, float]] = []
         for i in indices:
+            # Signed feature hashing can collide even when there is no evidence.
+            if i not in bm25_rank and (
+                self._hashed or _cosine_similarity(q_vec, self._vectors[i]) <= 0
+            ):
+                continue
             rrf = 1.0 / (self._rrf_k + dense_rank[i])
             if i in bm25_rank:
                 rrf += 1.0 / (self._rrf_k + bm25_rank[i])
@@ -214,45 +230,61 @@ class PgVectorHybridRetriever:
     ) -> None:
         if dim < 1:
             raise ValueError("Vector dimension `dim` must be >= 1.")
+        self._hashed = embedder is None
         self._dsn = dsn
         self._dim = dim
         self._embedder: Embedder = embedder or (lambda text: hash_embed(text, dim=dim))
+        if rrf_k < 1:
+            raise ValueError("rrf_k must be positive")
         self._rrf_k = rrf_k
         self._pool: Any = None
+        self._init_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
         """Enable `pgvector`, create pool with binary vector codec, and ensure schema/indexes."""
+        async with self._init_lock:
+            if self._pool is not None:
+                return
+            await self._initialize()
+
+    async def _initialize(self) -> None:
         bootstrap_conn = await asyncpg.connect(self._dsn)
         try:
             await bootstrap_conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         finally:
             await bootstrap_conn.close()
 
-        self._pool = await asyncpg.create_pool(self._dsn, init=register_vector)
-        async with self._pool.acquire() as conn:
-            await conn.execute(
-                f"""
-                CREATE TABLE IF NOT EXISTS policy_chunks (
-                    id BIGSERIAL PRIMARY KEY,
-                    doc_id TEXT NOT NULL,
-                    chunk_id TEXT NOT NULL,
-                    version TEXT NOT NULL,
-                    effective_date TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    embedding vector({self._dim}) NOT NULL,
-                    UNIQUE (doc_id, chunk_id, version)
+        pool = await asyncpg.create_pool(self._dsn, init=register_vector, min_size=1)
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS policy_chunks (
+                        id BIGSERIAL PRIMARY KEY,
+                        doc_id TEXT NOT NULL,
+                        chunk_id TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        effective_date TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        embedding vector({self._dim}) NOT NULL,
+                        UNIQUE (doc_id, chunk_id, version)
+                    )
+                    """
                 )
-                """
-            )
-            await conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_policy_chunks_hnsw "
-                "ON policy_chunks USING hnsw (embedding vector_cosine_ops)"
-            )
-            await conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_policy_chunks_fts "
-                "ON policy_chunks USING gin (to_tsvector('english', text))"
-            )
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_policy_chunks_hnsw "
+                    "ON policy_chunks USING hnsw (embedding vector_cosine_ops)"
+                )
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_policy_chunks_fts "
+                    "ON policy_chunks USING gin (to_tsvector('english', text))"
+                )
+
+        except BaseException:
+            await pool.close()
+            raise
+        self._pool = pool
 
     async def aclose(self) -> None:
         if self._pool is not None:
@@ -263,7 +295,7 @@ class PgVectorHybridRetriever:
         """Idempotently upsert policy chunks and embeddings into Postgres."""
         if self._pool is None:
             await self.initialize()
-        async with self._pool.acquire() as conn:
+        async with self._pool.acquire() as conn, conn.transaction():
             for chunk in chunks:
                 vec = Vector(self._embedder(chunk.text))
                 await conn.execute(
@@ -294,7 +326,7 @@ class PgVectorHybridRetriever:
         top_k: int = 4,
         include_superseded: bool = False,
     ) -> list[tuple[PolicyChunk, float]]:
-        if top_k <= 0:
+        if top_k <= 0 or not tokenize(query):
             return []
         if self._pool is None:
             await self.initialize()
@@ -305,19 +337,20 @@ class PgVectorHybridRetriever:
                 SELECT id, RANK() OVER (ORDER BY embedding <=> $1) AS rank
                 FROM policy_chunks
                 WHERE ($3::bool OR status = 'active')
+                  AND embedding <=> $1 < 1
                 ORDER BY embedding <=> $1
-                LIMIT 20
+                LIMIT GREATEST(20, $5::int)
             ),
             keyword_search AS (
                 SELECT id,
                        RANK() OVER (
                            ORDER BY ts_rank_cd(to_tsvector('english', text), q) DESC
                        ) AS rank
-                FROM policy_chunks, plainto_tsquery('english', $2) q
+                FROM policy_chunks, websearch_to_tsquery('english', $2) q
                 WHERE ($3::bool OR status = 'active')
                   AND to_tsvector('english', text) @@ q
                 ORDER BY ts_rank_cd(to_tsvector('english', text), q) DESC
-                LIMIT 20
+                LIMIT GREATEST(20, $5::int)
             )
             SELECT p.doc_id, p.chunk_id, p.version, p.effective_date, p.status, p.text,
                    COALESCE(1.0 / ($4 + s.rank), 0.0)
@@ -325,11 +358,20 @@ class PgVectorHybridRetriever:
             FROM semantic_search s
             FULL OUTER JOIN keyword_search k ON s.id = k.id
             JOIN policy_chunks p ON p.id = COALESCE(s.id, k.id)
-            ORDER BY rrf_score DESC
+            WHERE NOT $6::bool OR k.id IS NOT NULL
+            ORDER BY rrf_score DESC, p.id
             LIMIT $5
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, q_vec, query, include_superseded, self._rrf_k, top_k)
+            rows = await conn.fetch(
+                sql,
+                q_vec,
+                " OR ".join(tokenize(query)),
+                include_superseded,
+                self._rrf_k,
+                top_k,
+                self._hashed,
+            )
 
         return [
             (

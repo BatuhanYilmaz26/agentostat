@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agentostat synthetic build evidence, one JSONL record",
+  "description": "The reader additionally verifies scope, ordering, delivery identity and the single distinct claim after deduplication.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "case", "scope", "complete", "events"],
+  "properties": {
+    "schema": {"const": "build/v1"},
+    "case": {"$ref": "#/$defs/token"},
+    "scope": {"$ref": "#/$defs/token"},
+    "complete": {"type": "boolean"},
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {"$ref": "#/$defs/event"},
+      "contains": {"properties": {"kind": {"const": "claimed"}}}
+    }
+  },
+  "$defs": {
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9_-]+$",
+      "not": {"pattern": "[^a-z0-9_-]"}
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "seq", "scope", "kind", "revision"],
+      "properties": {
+        "id": {"$ref": "#/$defs/token"},
+        "seq": {"type": "integer", "minimum": 1, "maximum": 64},
+        "scope": {"$ref": "#/$defs/token"},
+        "kind": {"enum": ["passed", "failed", "claimed"]},
+        "revision": {"$ref": "#/$defs/token"}
+      }
+    }
+  }
+}

@@ -1,12 +1,12 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector@sha256:7ae6051efd0e60444282c27c7e141af07f322ce033300e727a49c3dd11075e38
     environment:
       POSTGRES_USER: agentostat
       POSTGRES_PASSWORD: agentostat
       POSTGRES_DB: agentostat
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -16,7 +16,7 @@ services:
       retries: 10
 
   phoenix:
-    image: arizephoenix/phoenix:latest
+    image: arizephoenix/phoenix@sha256:431274c2e151c0341a3bb44e2c7381a9c2115f744bd57fd9b2ecee0c58299eab
     environment:
       # Local-only dev: disable built-in auth (Phoenix v21+) so UI & otel-collector need no login.
       PHOENIX_ENABLE_AUTH: "false"
@@ -33,18 +33,23 @@ services:
     volumes:
       - ./configs/otel_collector_config.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports:
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
+      - "127.0.0.1:4317:4317" # OTLP gRPC
+      - "127.0.0.1:4318:4318" # OTLP HTTP
     depends_on:
       - phoenix
 
   litellm:
     image: docker.litellm.ai/berriai/litellm:1.111.1
     command: ["--config", "/app/config.yaml", "--port", "4000"]
-    env_file:
-      - path: .env
-        required: false
     environment:
+      # Only forward gateway credentials, never the application's DB or registry secrets.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      PERPLEXITY_API_KEY: ${PERPLEXITY_API_KEY:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "no_content"
       LITELLM_API_KEY: ${LITELLM_API_KEY:-sk-local-dev}
       # Emit OTel v2 gen_ai.* spans without legacy duplicate attributes (avoids 128-attr cap).
       LITELLM_OTEL_V2: "true"
@@ -52,17 +57,17 @@ services:
     volumes:
       - ./configs/litellm_config.yaml:/app/config.yaml:ro
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       - otel-collector
 
   temporal:
-    image: temporalio/temporal:latest
+    image: temporalio/temporal@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
     # --ip 0.0.0.0 binds both gRPC (7233) and Web UI (8233) using built-in in-memory SQLite.
     command: ["server", "start-dev", "--ip", "0.0.0.0"]
     ports:
-      - "7233:7233" # Temporal gRPC frontend
-      - "8233:8233" # Temporal Web UI
+      - "127.0.0.1:7233:7233" # Temporal gRPC frontend
+      - "127.0.0.1:8233:8233" # Temporal Web UI
 
 volumes:
   postgres_data:

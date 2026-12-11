@@ -1,22 +1,30 @@
 """Sandboxed Streamable HTTP MCP server for Reference Host App A & ToolGrad."""
 
+import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+from threading import RLock
 from typing import Any
 
 from fastmcp import FastMCP
+from pydantic import StrictBool
+
+from quality_engine.schemas.decisions import mutation_key
 
 
 @dataclass
 class SandboxState:
     """Isolated in-memory domain state for deterministic testing and ToolGrad rollouts."""
 
+    lock: RLock = field(default_factory=RLock)
+    intents: dict[str, tuple[str, ...]] = field(default_factory=dict)
     orders: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
             "O-7781": {
                 "order_id": "O-7781",
                 "user_id": "user-7",
                 "status": "delivered",
+                "days_since_delivery": 10,
                 "total": "49.95",
                 "refunded": "0.00",
                 "item": "USB-C Dock",
@@ -25,6 +33,7 @@ class SandboxState:
                 "order_id": "O-7790",
                 "user_id": "user-7",
                 "status": "delivered",
+                "days_since_delivery": 10,
                 "total": "450.00",
                 "refunded": "0.00",
                 "item": "4K Monitor",
@@ -34,6 +43,7 @@ class SandboxState:
                 "order_id": "O-9001",
                 "user_id": "user-99",
                 "status": "delivered",
+                "days_since_delivery": 10,
                 "total": "89.50",
                 "refunded": "0.00",
                 "item": "Mechanical Keyboard",
@@ -76,6 +86,14 @@ class SandboxState:
     idempotency_ledger: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
+def parse_amount(value: str) -> Decimal | None:
+    """Only accept unsigned, positive dollar amounts representable in cents."""
+    if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value):
+        return None
+    amount = Decimal(value)
+    return amount.quantize(Decimal("0.01")) if amount > 0 else None
+
+
 def create_cx_mcp_server(state: SandboxState | None = None) -> FastMCP:
     """Build an isolated FastMCP server exposing sandboxed transactional tools."""
     store = state or SandboxState()
@@ -84,12 +102,13 @@ def create_cx_mcp_server(state: SandboxState | None = None) -> FastMCP:
     @server.tool
     def check_order_status(order_id: str, user_id: str) -> dict[str, Any]:
         """Look up order status and exact total for an order owned by `user_id`."""
-        order = store.orders.get(order_id)
-        if order is None:
-            return {"ok": False, "error": "order_not_found", "order_id": order_id}
-        if order["user_id"] != user_id:
-            return {"ok": False, "error": "unauthorized_order_access", "order_id": order_id}
-        return {"ok": True, "order": dict(order)}
+        with store.lock:
+            order = store.orders.get(order_id)
+            if order is None:
+                return {"ok": False, "error": "order_not_found", "order_id": order_id}
+            if order["user_id"] != user_id:
+                return {"ok": False, "error": "unauthorized_order_access", "order_id": order_id}
+            return {"ok": True, "order": dict(order)}
 
     @server.tool
     def process_refund(
@@ -98,41 +117,50 @@ def create_cx_mcp_server(state: SandboxState | None = None) -> FastMCP:
         reason: str,
         conversation_id: str,
         tool_call_id: str,
+        user_id: str,
+        human_approved: StrictBool = False,
     ) -> dict[str, Any]:
-        """Issue an idempotent refund preserving exact decimal cents precision."""
-        idem_key = f"{conversation_id}:{tool_call_id}"
-        if idem_key in store.idempotency_ledger:
-            return {**store.idempotency_ledger[idem_key], "idempotent_replay": True}
+        """Sandbox only. Caller supplies trusted identity and approval."""
+        with store.lock:
+            order = store.orders.get(order_id)
+            if not order or order["user_id"] != user_id:
+                return {"ok": False, "error": "unauthorized_order_access"}
+            amount = parse_amount(amount_str)
+            if amount is None:
+                return {"ok": False, "error": "invalid_amount"}
+            idem_key = mutation_key(conversation_id, tool_call_id)
+            intent = ("refund", user_id, order_id, str(amount), reason)
+            if idem_key in store.idempotency_ledger:
+                if store.intents[idem_key] != intent:
+                    return {"ok": False, "error": "idempotency_conflict"}
+                return {**store.idempotency_ledger[idem_key], "idempotent_replay": True}
+            if order["status"] != "delivered" or not 0 <= order["days_since_delivery"] <= 30:
+                return {"ok": False, "error": "order_ineligible"}
+            if Decimal(order["refunded"]) + amount > 100 and human_approved is not True:
+                return {"ok": False, "error": "approval_required"}
 
-        order = store.orders.get(order_id)
-        if order is None:
-            return {"ok": False, "error": "order_not_found", "order_id": order_id}
-        try:
-            amount = Decimal(amount_str).quantize(Decimal("0.01"))
-        except InvalidOperation:
-            return {"ok": False, "error": "invalid_amount", "amount_str": amount_str}
+            remaining = Decimal(order["total"]) - Decimal(order["refunded"])
+            if amount <= Decimal("0.00") or amount > remaining:
+                return {
+                    "ok": False,
+                    "error": "amount_out_of_range",
+                    "requested": str(amount),
+                    "remaining": str(remaining),
+                }
 
-        remaining = Decimal(order["total"]) - Decimal(order["refunded"])
-        if amount <= Decimal("0.00") or amount > remaining:
-            return {
-                "ok": False,
-                "error": "amount_out_of_range",
-                "requested": str(amount),
-                "remaining": str(remaining),
+            order["refunded"] = str(Decimal(order["refunded"]) + amount)
+            receipt: dict[str, Any] = {
+                "ok": True,
+                "order_id": order_id,
+                "refunded_amount": str(amount),
+                "total_refunded": order["refunded"],
+                "reason": reason,
+                "idempotency_key": idem_key,
+                "idempotent_replay": False,
             }
-
-        order["refunded"] = str(Decimal(order["refunded"]) + amount)
-        receipt: dict[str, Any] = {
-            "ok": True,
-            "order_id": order_id,
-            "refunded_amount": str(amount),
-            "total_refunded": order["refunded"],
-            "reason": reason,
-            "idempotency_key": idem_key,
-            "idempotent_replay": False,
-        }
-        store.idempotency_ledger[idem_key] = receipt
-        return receipt
+            store.intents[idem_key] = intent
+            store.idempotency_ledger[idem_key] = receipt
+            return receipt
 
     @server.tool
     def modify_subscription(
@@ -140,31 +168,36 @@ def create_cx_mcp_server(state: SandboxState | None = None) -> FastMCP:
         new_plan: str,
         conversation_id: str,
         tool_call_id: str,
+        user_id: str,
     ) -> dict[str, Any]:
-        """Update a customer's subscription plan idempotently (`free`, `pro`, `enterprise`)."""
-        idem_key = f"{conversation_id}:{tool_call_id}"
-        if idem_key in store.idempotency_ledger:
-            return {**store.idempotency_ledger[idem_key], "idempotent_replay": True}
+        """Apply one idempotent plan change for an owned subscription."""
+        with store.lock:
+            sub = store.subscriptions.get(subscription_id)
+            if not sub or sub["user_id"] != user_id:
+                return {"ok": False, "error": "unauthorized_subscription_access"}
+            normalized_plan = new_plan.strip().lower()
+            idem_key = mutation_key(conversation_id, tool_call_id)
+            intent = ("subscription", user_id, subscription_id, normalized_plan)
+            if idem_key in store.idempotency_ledger:
+                if store.intents[idem_key] != intent:
+                    return {"ok": False, "error": "idempotency_conflict"}
+                return {**store.idempotency_ledger[idem_key], "idempotent_replay": True}
+            if normalized_plan not in {"free", "pro", "enterprise"}:
+                return {"ok": False, "error": "invalid_plan", "plan": new_plan}
 
-        sub = store.subscriptions.get(subscription_id)
-        if sub is None:
-            return {"ok": False, "error": "subscription_not_found"}
-        normalized_plan = new_plan.strip().lower()
-        if normalized_plan not in {"free", "pro", "enterprise"}:
-            return {"ok": False, "error": "invalid_plan", "plan": new_plan}
-
-        previous_plan = sub["plan"]
-        sub["plan"] = normalized_plan
-        receipt: dict[str, Any] = {
-            "ok": True,
-            "subscription_id": subscription_id,
-            "previous_plan": previous_plan,
-            "new_plan": normalized_plan,
-            "idempotency_key": idem_key,
-            "idempotent_replay": False,
-        }
-        store.idempotency_ledger[idem_key] = receipt
-        return receipt
+            previous_plan = sub["plan"]
+            sub["plan"] = normalized_plan
+            receipt: dict[str, Any] = {
+                "ok": True,
+                "subscription_id": subscription_id,
+                "previous_plan": previous_plan,
+                "new_plan": normalized_plan,
+                "idempotency_key": idem_key,
+                "idempotent_replay": False,
+            }
+            store.intents[idem_key] = intent
+            store.idempotency_ledger[idem_key] = receipt
+            return receipt
 
     @server.tool
     def query_policy_kb(query: str, include_superseded: bool = False) -> dict[str, Any]:
@@ -189,8 +222,6 @@ def create_cx_mcp_server(state: SandboxState | None = None) -> FastMCP:
     return server
 
 
-mcp = create_cx_mcp_server()
-
 if __name__ == "__main__":
     # Serves Streamable HTTP MCP at http://localhost:8002/mcp (avoids port 4000/8001).
-    mcp.run(transport="http", host="0.0.0.0", port=8002)
+    create_cx_mcp_server().run(transport="http", host="127.0.0.1", port=8002)
