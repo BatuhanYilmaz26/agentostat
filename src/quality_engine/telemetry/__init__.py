@@ -6,6 +6,7 @@ from quality_engine.telemetry.otel import (
     build_tracer_provider,
     current_traceparent,
     normalize_readable_spans,
+    populate_retrieval_span,
     record_retrieval_span,
     record_tool_span,
 )
@@ -42,6 +43,7 @@ __all__ = [
     "build_tracer_provider",
     "current_traceparent",
     "normalize_readable_spans",
+    "populate_retrieval_span",
     "record_retrieval_span",
     "record_tool_span",
 ]

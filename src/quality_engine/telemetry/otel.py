@@ -8,7 +8,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
-from opentelemetry.trace import Status, StatusCode, Tracer
+from opentelemetry.trace import Span, Status, StatusCode, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -93,6 +93,24 @@ def current_traceparent() -> str | None:
     return carrier.get("traceparent")
 
 
+def populate_retrieval_span(
+    span: Span,
+    context: InteractionContext,
+    event: RetrievalEvent,
+    *,
+    capture_content: bool = False,
+) -> None:
+    """Attach canonical `gen_ai.retrieval` attributes onto an active OpenTelemetry span."""
+    span.set_attribute("gen_ai.operation.name", "retrieval")
+    span.set_attribute("gen_ai.retrieval.top_k", event.top_k)
+    span.set_attribute("gen_ai.data_source.id", event.data_source_id)
+    for key, value in context.to_otel_attributes().items():
+        span.set_attribute(key, value)
+    if capture_content:
+        span.set_attribute("gen_ai.retrieval.query.text", event.query_text)
+        span.set_attribute("gen_ai.retrieval.documents", json.dumps(event.to_otel_documents()))
+
+
 def record_retrieval_span(
     tracer: Tracer,
     context: InteractionContext,
@@ -102,14 +120,7 @@ def record_retrieval_span(
 ) -> None:
     """Emit a canonical `gen_ai.retrieval` span for RAG observability and AQuA RCA."""
     with tracer.start_as_current_span("retrieval") as span:
-        span.set_attribute("gen_ai.operation.name", "retrieval")
-        span.set_attribute("gen_ai.retrieval.top_k", event.top_k)
-        span.set_attribute("gen_ai.data_source.id", event.data_source_id)
-        for key, value in context.to_otel_attributes().items():
-            span.set_attribute(key, value)
-        if capture_content:
-            span.set_attribute("gen_ai.retrieval.query.text", event.query_text)
-            span.set_attribute("gen_ai.retrieval.documents", json.dumps(event.to_otel_documents()))
+        populate_retrieval_span(span, context, event, capture_content=capture_content)
 
 
 def record_tool_span(
