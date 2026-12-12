@@ -1,7 +1,7 @@
 """Cross the actual ASGI, LangGraph, typed model, MCP and OTel boundaries offline."""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -34,7 +34,7 @@ CONTEXT = {
 
 
 @asynccontextmanager
-async def sidecar(mode: str) -> AsyncIterator[httpx.AsyncClient]:
+async def sidecar(mode: str) -> AsyncGenerator[httpx.AsyncClient, None]:
     def gateway(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/decisions"
         assert request.headers["traceparent"].startswith("00-")
