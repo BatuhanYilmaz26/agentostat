@@ -42,6 +42,9 @@ rag-app = [
     "pgvector>=0.5.1",
 ]
 
+[project.scripts]
+agentostat = "quality_engine.replay.cli:entrypoint"
+
 [tool.hatch.build.targets.wheel]
 # src-layout prevents tests from accidentally importing un-packaged local folders.
 packages = ["src/quality_engine"]
