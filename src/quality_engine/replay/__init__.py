@@ -1,4 +1,4 @@
-"""Pure, network-free replay loader, deterministic checks, and CLI."""
+"""Pure, network-free replay loader, deterministic checks, comparison, and CLI."""
 
 from quality_engine.replay.checks import (
     DEFAULT_BUILD_POLICY,
@@ -7,6 +7,13 @@ from quality_engine.replay.checks import (
     evaluate_build_claim,
     evaluate_knowledge_claim,
     evaluate_tool_receipt,
+)
+from quality_engine.replay.compare import (
+    COMPARISON_SCHEMA_V1,
+    CaseDelta,
+    ComparisonReport,
+    compare_reports,
+    load_replay_report,
 )
 from quality_engine.replay.engine import (
     EXIT_BLOCKED,
@@ -23,8 +30,16 @@ from quality_engine.replay.loader import (
     canonical_digest,
     load_replay_suite,
 )
+from quality_engine.replay.reporters import (
+    render_comparison_json,
+    render_comparison_junit,
+    render_comparison_markdown,
+    render_report_json,
+    render_report_junit,
+)
 
 __all__ = [
+    "COMPARISON_SCHEMA_V1",
     "DEFAULT_BUILD_POLICY",
     "DEFAULT_KNOWLEDGE_POLICY",
     "DEFAULT_TOOL_POLICY",
@@ -33,13 +48,22 @@ __all__ = [
     "EXIT_PASS",
     "GRADER_VERSION",
     "REPORT_SCHEMA_V1",
+    "CaseDelta",
+    "ComparisonReport",
     "ReplayReport",
     "ReplaySuiteError",
     "canonical_digest",
+    "compare_reports",
     "evaluate_build_claim",
     "evaluate_envelope",
     "evaluate_knowledge_claim",
     "evaluate_tool_receipt",
+    "load_replay_report",
     "load_replay_suite",
+    "render_comparison_json",
+    "render_comparison_junit",
+    "render_comparison_markdown",
+    "render_report_json",
+    "render_report_junit",
     "run_replay_suite",
 ]

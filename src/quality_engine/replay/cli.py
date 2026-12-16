@@ -1,18 +1,31 @@
-"""Network-free CLI for validating and replaying Agentostat JSONL suites."""
+"""Network-free CLI for validating, replaying, and comparing Agentostat JSONL suites."""
 
 import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from quality_engine.replay.compare import (
+    MAX_REPORT_BYTES,
+    compare_reports,
+    load_replay_report,
+)
 from quality_engine.replay.engine import EXIT_INVALID, EXIT_PASS, ReplayReport, run_replay_suite
 from quality_engine.replay.loader import ReplaySuiteError, canonical_digest, load_replay_suite
+from quality_engine.replay.reporters import (
+    render_comparison_json,
+    render_comparison_junit,
+    render_comparison_markdown,
+    render_report_json,
+    render_report_junit,
+)
+from quality_engine.schemas.replay import SuiteManifest
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentostat",
-        description="Offline replay validation and deterministic quality checks.",
+        description="Offline replay validation, deterministic checks, and CI comparison.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -24,7 +37,44 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--policy", default=None, help="Optional policy ID override.")
     rep.add_argument("--json", action="store_true", dest="as_json", help="Emit report/v1 JSON.")
     rep.add_argument("--output", type=Path, default=None, help="Write report/v1 JSON to a file.")
+    rep.add_argument("--junit", type=Path, default=None, help="Write JUnit XML report to a file.")
+
+    cmp_p = sub.add_parser("compare", help="Compare baseline and candidate report/v1 JSON files.")
+    cmp_p.add_argument("baseline", type=Path, help="Path to baseline report/v1 JSON.")
+    cmp_p.add_argument("candidate", type=Path, help="Path to candidate report/v1 JSON.")
+    cmp_p.add_argument("--policy", default=None, help="Expected release policy ID.")
+    cmp_p.add_argument("--manifest", type=Path, default=None, help="Optional SuiteManifest JSON.")
+    cmp_p.add_argument(
+        "--allow-policy-change",
+        action="store_true",
+        help="Allow an explicitly approved policy change while preserving both policy IDs.",
+    )
+    cmp_p.add_argument("--json", action="store_true", dest="as_json", help="Emit comparison JSON.")
+    cmp_p.add_argument("--output", type=Path, default=None, help="Write comparison JSON to a file.")
+    cmp_p.add_argument("--junit", type=Path, default=None, help="Write JUnit XML to a file.")
+    cmp_p.add_argument("--markdown", type=Path, default=None, help="Write Markdown summary.")
     return parser
+
+
+def _write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _load_manifest(path: Path) -> SuiteManifest:
+    try:
+        with path.open("rb") as source:
+            raw = source.read(MAX_REPORT_BYTES + 1)
+    except OSError as exc:
+        raise ReplaySuiteError(f"Unable to read manifest '{path}': {exc}") from exc
+    if not raw.strip():
+        raise ReplaySuiteError(f"Manifest '{path}' is empty.")
+    if len(raw) > MAX_REPORT_BYTES:
+        raise ReplaySuiteError(f"Manifest '{path}' exceeds {MAX_REPORT_BYTES}-byte limit.")
+    try:
+        return SuiteManifest.model_validate_json(raw)
+    except ValueError as exc:
+        raise ReplaySuiteError(f"Invalid manifest '{path}': {exc}") from exc
 
 
 def _format_table(report: ReplayReport) -> str:
@@ -49,21 +99,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_INVALID
 
     try:
-        envelopes = load_replay_suite(args.suite)
         if args.command == "validate":
+            envelopes = load_replay_suite(args.suite)
             digest = canonical_digest([env.model_dump(mode="json") for env in envelopes])
             print(f"valid: cases={len(envelopes)} suite_digest={digest}")
             return EXIT_PASS
 
-        report = run_replay_suite(envelopes, policy_id=args.policy)
-        json_payload = report.model_dump_json(indent=2) + "\n"
+        if args.command == "replay":
+            envelopes = load_replay_suite(args.suite)
+            report = run_replay_suite(envelopes, policy_id=args.policy)
+            json_payload = render_report_json(report)
+            if args.output is not None:
+                _write_text(args.output, json_payload)
+            if args.junit is not None:
+                _write_text(args.junit, render_report_junit(report))
+            print(json_payload, end="") if args.as_json else print(_format_table(report))
+            return report.exit_code
+
+        baseline = load_replay_report(args.baseline)
+        candidate = load_replay_report(args.candidate)
+        manifest = _load_manifest(args.manifest) if args.manifest is not None else None
+        comparison = compare_reports(
+            baseline,
+            candidate,
+            manifest=manifest,
+            release_policy_id=args.policy,
+            allow_policy_change=args.allow_policy_change,
+        )
+        json_payload = render_comparison_json(comparison)
+        markdown_payload = render_comparison_markdown(comparison)
         if args.output is not None:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json_payload, encoding="utf-8")
-        print(json_payload, end="") if args.as_json else print(_format_table(report))
-        return report.exit_code
+            _write_text(args.output, json_payload)
+        if args.junit is not None:
+            _write_text(args.junit, render_comparison_junit(comparison))
+        if args.markdown is not None:
+            _write_text(args.markdown, markdown_payload)
+        print(json_payload, end="") if args.as_json else print(markdown_payload, end="")
+        return comparison.exit_code
     except (ReplaySuiteError, ValueError, OSError) as exc:
-        print(f"Invalid or unreadable suite. No release decision. ({exc})", file=sys.stderr)
+        print(f"Invalid or unreadable input. No release decision. ({exc})", file=sys.stderr)
         return EXIT_INVALID
 
 
