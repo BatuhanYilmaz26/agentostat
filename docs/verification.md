@@ -1,6 +1,20 @@
 # Verification ledger
 
-## 19 December 2026 · local preview
+## 19 December 2026 · release readiness
+
+The [one-command test](../examples/acceptance.py) writes synthetic evidence, baseline and candidate JUnit reports, a Markdown comparison, trace verdicts, retrieval diagnostics, optimization results and file hashes. Its test rechecks every output digest and refuses directory reuse. No paid inference or account configuration is needed.
+
+| Area | Verified scope | Outstanding acceptance |
+| --- | --- | --- |
+| 6.0e, P6 | Clean [65423c8](https://github.com/BatuhanYilmaz26/agentostat/commit/65423c84096085b111d4a4941e3f7e1099dea2a6) archive and rebuilt wheel matched. Server imports and console entry points passed. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50505584719) runs file, deployment, syntax and dependency checks | Full installed runtime matrix, clean release environment, license, registry access, signing and publication. Keep the affected CX group isolated |
+| 6.1–3, 7.1–4 | Synthetic causal spans, balance oracle, sampling, blinded votes, disagreement and missing evidence | Independent data, calibrated limits, measurement of false merges and actual reviewer operations |
+| 8.2, 9.1–3 | Scheduled triggers and replay, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, upgrade history, model reflection, authentic reviewer decisions and measured canary/rollback |
+| P1–P5 | Signed tokens, forced row security, recovery, change feed, bounded service and one-shot probes | External issuer, production host and effect reconciliation, pre-erasure backup recovery, retention, regional objectives and provider verification |
+| 9.4a–i | See [integration matrix](enterprise-integrations.md) for executable paths | Cloud, cluster, live observability, authenticated delegation, enterprise search, warehouse and notification acceptance depend on specific hosts |
+
+Detailed results for the current additions follow the earlier checkpoints below. The full Docker-enabled suite is run separately from GitHub Actions. A green hosted workflow alone does not establish server, database or provider acceptance.
+
+## 19 December 2026 · earlier local preview
 
 Code checkpoint [9219823](https://github.com/BatuhanYilmaz26/agentostat/commit/92198231752b0be40e24d730eedb99c4a789b481). Python 3.14.0 on Windows. The earlier dated entries below are historical. The local walkthrough is ready for synthetic evaluation. Production acceptance and package distribution remain open.
 

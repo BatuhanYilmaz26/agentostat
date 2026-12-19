@@ -8,6 +8,13 @@ A document extraction agent sends an invoice to the wrong queue. A developer age
 
 Build the first public release around **turning one observed failure into a portable regression test**. A team should be able to bring a sanitized execution record, reproduce a failed invariant, compare a candidate and keep a machine-readable result in CI without replacing its agent framework, model provider or trace store.
 
+## Implemented boundaries
+
+- The [offline gate](../examples/acceptance.py) produces replay and comparison artifacts without provider access. The evaluation dependencies remain in the checkout. The wheel has one optional server extra.
+- The [replay service](server.md) authenticates a short-lived access token and checks the requested partition against mounted operator policy. The separate review service stores outcomes and nine evidence-linked marks per reviewer in PostgreSQL. Append-only release receipts bind a proposed change, baseline and evaluation. Only a host can execute a change.
+- The [reporting consumer](../src/quality_engine/projection.py) applies paged changes, deduplicates redelivery and carries erasure into a second store. The host still owns transcript access, export completeness and deletion at every other sink.
+- [Scheduled jobs](schedules.md) operate on digest-checked synthetic files. [Cloud probes](cloud-sandbox.md) and [regional manifests](deployment.md) have separate authorization and verification steps. None are required for an offline comparison.
+
 ## Adoption paths
 
 | Entry point | Minimum input | Output | Data and privileges |

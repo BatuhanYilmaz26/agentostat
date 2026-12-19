@@ -12,9 +12,27 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 | [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
 | [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host dependency groups, development tools and Docker |
 
-The name comes from *allostasis*, achieving stability through change. This repository is a local engineering preview. The examples use synthetic data.
+The name comes from *allostasis*, achieving stability through change. This pre-release includes an offline CLI and optional private services. The examples use synthetic data. Hosted acceptance is still open.
 
 For network use, follow the [private service guide](docs/server.md).
+
+## Test the project
+
+Run the [offline acceptance walkthrough](examples/acceptance.py) from a checkout with the locked development environment. The command creates a new run under artifacts. It does not start Docker, contact a provider or modify an existing report.
+
+```powershell
+uv run --offline --no-sync python -m examples.acceptance
+```
+
+Open the printed folder. Start with comparison.md to see a superseded citation fail and a corrected lookup pass. Then inspect summary.json for causal span failures, retrieval diagnostics, held-out search results and output hashes. baseline.xml and candidate.xml are the corresponding JUnit reports. A blocked baseline is expected. The optimizer can produce a draft only.
+
+| If you want to test | Use |
+| --- | --- |
+| Review grants, two independent reviewers and deletion | [Private services](docs/server.md) |
+| Background runs, worker recovery and stopping jobs | [Temporal operations](docs/schedules.md) |
+| Cloud credentials and a cost-bounded test plan | [Three-cloud setup](docs/cloud-sandbox.md) |
+| Kubernetes networking, probes and rollback | [Deployment recipe](docs/deployment.md) |
+| Measured results and open release requirements | [Verification ledger](docs/verification.md) |
 
 ## Try the local walkthrough
 
