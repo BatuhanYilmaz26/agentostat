@@ -9,7 +9,7 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 | Example | What you can test locally | Requirements |
 | --- | --- | --- |
 | [Coding agent](docs/contracts/README.md) | Catch a false success claim or a build on the wrong revision | Python 3.12+ |
-| [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
+| [Policy retrieval](examples/evaluate.py) | Compare four ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
 | [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host dependency groups, development tools and Docker |
 
 The name comes from *allostasis*, achieving stability through change. This pre-release includes an offline CLI and optional private services. The examples use synthetic data. Hosted acceptance is still open.
@@ -88,7 +88,7 @@ A successful export returns 0 even when the queue contains failures. Use replay 
 
 For checks against a complete host manifest, use the [stratified field audit](docs/evaluation.md#stratified-field-audit).
 
-## Compare two retrieval methods
+## Compare four retrieval methods
 
 Use Python 3.12+ and uv from a Git checkout. The development run was on Python 3.14. For the retrieval experiment, only the RAG group is needed. No Docker, model weights, API keys or cloud account are required after setup.
 
@@ -97,15 +97,16 @@ uv sync --locked --group rag-lab
 uv run --no-sync python -m examples.evaluate
 ```
 
-[The evaluation set](examples/evaluate.py) compares BM25 with reciprocal rank fusion of BM25 and signed feature hashing. Both rankers search the same [versioned policies](examples/rag_service_pydantic_ai/retriever.py). The hash vector is a deterministic local stand-in for an embedding model.
+[The evaluation set](examples/evaluate.py) uses 15 questions and four eligible [active policies](examples/rag_service_pydantic_ai/retriever.py). Hybrid ranking fuses BM25 and signed feature hashing. The vector baseline uses positive cosine scores from the same hash vectors. The reranker orders hybrid candidates by shared adjacent word pairs. All return at most two documents. The hash vectors have no learned semantics.
 
-| Regression check | BM25 | Hybrid |
-| --- | ---: | ---: |
-| Required documents found in the top two across eight answerable questions | 10/10 | 10/10 |
-| Unrelated queries returning no documents | 4/4 | 4/4 |
-| Unanswerable questions with word overlap returning candidates | 3/3 | 3/3 |
+| Regression check | BM25 | Hybrid | Vector | Reranked |
+| --- | ---: | ---: | ---: | ---: |
+| Required documents found across eight answerable questions | 10/10 | 10/10 | 9/10 | 10/10 |
+| Unrelated queries returning no documents | 4/4 | 4/4 | 0/4 | 4/4 |
+| Unanswerable questions with word overlap returning candidates | 3/3 | 3/3 | 3/3 | 3/3 |
+| Exact matches when citing every result | 8/15 | 8/15 | 2/15 | 8/15 |
 
-**What the tie means.** This fixture set gives no reason to prefer hybrid ranking. The third row is diagnostic and excluded from the pass count. For example, “Does priority support include video calls?” retrieves the SLA policy. It specifies response time but says nothing about video. This is why the service asks a separate sufficiency question before generation. Checking a citation ID alone cannot establish that the answer follows from the document.
+**Start with BM25 for this fixture.** Neither hybrid nor reranking improved recall or exact matches. The third row is diagnostic and excluded from the pass count. For example, “Does priority support include video calls?” retrieves the SLA policy. It specifies response time but says nothing about video. This is why the service asks a separate sufficiency question before generation. Checking a citation ID alone cannot establish that the answer follows from the document.
 
 ## How the examples work
 

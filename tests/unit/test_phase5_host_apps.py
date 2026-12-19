@@ -215,3 +215,20 @@ async def test_retrieval_regressions() -> None:
     for metrics in report.values():
         assert isinstance(metrics, dict)
         assert metrics["failures"] == []
+
+
+async def test_ranker_comparison() -> None:
+    from examples.evaluate import CASES, ranked
+    from examples.rag_service_pydantic_ai.retriever import default_policy_corpus
+
+    report = await evaluate(compare_all=True)
+    assert set(report) == {"lexical", "hybrid", "vector", "reranked"}
+    assert len({r["snapshot"] for r in report.values()}) == 1
+    for metrics in report.values():
+        assert metrics["eligible_documents"] == 4 and metrics["required_documents"] == 10
+        rankings = metrics["rankings"]
+        assert isinstance(rankings, list) and len(rankings) == len(CASES)
+        assert all(len(ids) <= 2 and "pol-refund@v1" not in ids for ids in rankings)
+    assert ranked("vector", "", default_policy_corpus()) == []
+    corpus = [c for c in default_policy_corpus() if c.status == "active"]
+    assert ranked("reranked", "payment card numbers", corpus)[0].doc_id == "pol-privacy"

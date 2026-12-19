@@ -253,3 +253,7 @@ The [calibration tests](../tests/unit/test_evaluation.py) check exact zero and o
 ## Synthetic transfer search
 
 [Search tests](../tests/unit/test_evaluation.py) rejected missing approval, the wrong amount and duplicate debit. Two repaired proposals passed. The shorter one repeated on clean state at execution six. A budget of five withheld selection. The tests also supplied a false success response and an unstable confirmation and verified both were blocked.
+
+## Four retrieval methods
+
+The [retrieval comparison](../examples/evaluate.py) logged rankings against snapshot `sha256:90aff80b0460549014dd66a83ed66ee8794519103c5188f986cf3366e7697d73` covering the ordered policy corpus and all 15 labeled queries. The [results](../README.md#compare-four-retrieval-methods) include false positives. Gold-context citation copied the expected IDs on 15/15 by construction. The [test](../tests/unit/test_phase5_host_apps.py) verifies the same snapshot, four active sources, top-two budget and exclusion of superseded documents. Only lexical and hybrid retrieval gate the walkthrough. These are development cases with fixed synthetic labels. No learned vector model, neural reranker, production search ACL or independent accuracy estimate is involved.

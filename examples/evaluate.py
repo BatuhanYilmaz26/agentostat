@@ -2,10 +2,17 @@
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from examples.rag_service_pydantic_ai import InMemoryHybridRetriever
+from examples.rag_service_pydantic_ai.retriever import (
+    PolicyChunk,
+    default_policy_corpus,
+    hash_embed,
+    tokenize,
+)
 from quality_engine.evaluation import EvidenceCase, Goal
+from quality_engine.replay import canonical_digest
 
 
 @dataclass(frozen=True)
@@ -41,18 +48,58 @@ CASES = (
 )
 
 
-async def evaluate() -> dict[str, dict[str, object]]:
+def bigrams(text: str) -> set[tuple[str, str]]:
+    words = tokenize(text)
+    return set(zip(words, words[1:], strict=False))
+
+
+def ranked(mode: str, question: str, candidates: list[PolicyChunk]) -> list[PolicyChunk]:
+    """Two deterministic experimental ranking strategies with no access to the labels."""
+    if mode == "vector":
+        query = hash_embed(question)
+        scored = [
+            (sum(a * b for a, b in zip(query, hash_embed(c.text), strict=True)), c)
+            for c in candidates
+        ]
+        return [
+            c for score, c in sorted(scored, key=lambda item: item[0], reverse=True) if score > 0
+        ]
+    if mode == "reranked":
+        phrases = bigrams(question)
+        return sorted(candidates, key=lambda c: len(bigrams(c.text) & phrases), reverse=True)
+    return candidates
+
+
+async def evaluate(*, compare_all: bool = False) -> dict[str, dict[str, object]]:
     """Report document recall, full evidence coverage and no-hit behavior separately."""
     results = {}
-    for mode in ("lexical", "hybrid"):
-        search = InMemoryHybridRetriever(lexical_only=mode == "lexical")
+    corpus = default_policy_corpus()
+    active = [c for c in corpus if c.status == "active"]
+    suite = canonical_digest(
+        [[c.model_dump(mode="json") for c in corpus], [asdict(c) for c in CASES]]
+    )
+    if not active or not {doc for r in CASES for doc in r.required} <= {
+        c.citation_id for c in active
+    }:
+        raise ValueError("Missing active source")
+    modes = ["lexical", "hybrid"]
+    if compare_all:
+        modes.extend(["vector", "reranked"])
+    for mode in modes:
+        search = InMemoryHybridRetriever(active, lexical_only=mode == "lexical")
+        rankings = []
         rows = []
         hits = required = empty = 0
         adjacent = []
         diagnostics = []
         for case in CASES:
-            docs = await search.search(case.question, top_k=2)
-            ids = [chunk.citation_id for chunk, _ in docs]
+            candidates = (
+                active
+                if mode == "vector"
+                else [c for c, _ in await search.search(case.question, top_k=len(active))]
+            )
+            ids = [c.citation_id for c in ranked(mode, case.question, candidates)[:2]]
+            rankings.append(ids)
             label = EvidenceCase(
                 case.stratum,
                 "development",
@@ -79,6 +126,9 @@ async def evaluate() -> dict[str, dict[str, object]]:
                 }
             )
         results[mode] = {
+            "snapshot": suite,
+            "eligible_documents": len(active),
+            "rankings": rankings,
             "cite_all_cases": len(diagnostics),
             "cite_all_correct": sum(row["answer"] for row in diagnostics),
             "cite_all_gold_correct": sum(row["gold_answer"] for row in diagnostics),
@@ -98,7 +148,10 @@ async def evaluate() -> dict[str, dict[str, object]]:
 if __name__ == "__main__":
     print(
         json.dumps(
-            {**asyncio.run(evaluate()), "ledger": Goal("demo", 5000, 2000, 1).synthesize()},
+            {
+                **asyncio.run(evaluate(compare_all=True)),
+                "ledger": Goal("demo", 5000, 2000, 1).synthesize(),
+            },
             indent=2,
         )
     )

@@ -100,12 +100,12 @@ def walkthrough(root: Path) -> dict[str, Any]:
         for k in spans
     ):
         raise RuntimeError("Unexpected trajectory verdicts")
-    retrieval = asyncio.run(evaluate())
-    if not retrieval or any(
+    retrieval = asyncio.run(evaluate(compare_all=True))
+    if set(retrieval) != {"hybrid", "lexical", "vector", "reranked"} or any(
         r["evidence_hits"] != r["required_documents"]
         or not isinstance(r["required_documents"], int)
         or r["required_documents"] <= 0
-        for r in retrieval.values()
+        for r in (retrieval["lexical"], retrieval["hybrid"])
     ):
         raise RuntimeError("Unexpected retrieval regression")
     calibration = calibration_report(
