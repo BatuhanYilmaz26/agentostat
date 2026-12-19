@@ -174,3 +174,78 @@ async def test_job_control(
             assert json.loads(capsys.readouterr().out)["paused"] == (command == "stop")
     finally:
         await client.get_schedule_handle("agentostat-" + name).delete()
+
+
+async def test_prior_worker_history() -> None:
+    import asyncio
+    import base64
+    import json
+
+    from temporalio.client import WorkflowHistory
+
+    data = json.loads(await asyncio.to_thread(Path("tests/fixtures/quality-v1.json").read_bytes))
+    init = data["events"][0]["workflowExecutionStartedEventAttributes"]
+    old = json.loads(base64.b64decode(init["input"]["payloads"][0]["data"]))
+    assert "expires" not in old and old["mode"] == "review"
+    history = WorkflowHistory.from_json("synthetic-proof", data)
+    result = await Replayer(workflows=[QualityWorkflow]).replay_workflow(history)
+    assert result.replay_failure is None
+
+
+def test_expiry_during_compute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import examples.quality_jobs as jobs
+
+    times = iter([10, 12])
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(time=lambda: next(times)))
+    job = Job("review", store(tmp_path), expires=11)
+    actions = LocalActivities(tmp_path, ("legacy", "build", "fixture"))
+    with pytest.raises(ValueError, match="Expired"):
+        actions.execute(job)
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "quality.sqlite3")) as db:
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name='reports'").fetchall()
+
+
+@pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
+async def test_in_flight_cancellation(tmp_path: Path) -> None:
+    import asyncio
+    import threading
+
+    from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
+
+    started = threading.Event()
+    saw_cancel = threading.Event()
+
+    class Delayed(LocalActivities):
+        def execute(self, job: Job, cancelled: threading.Event | None = None) -> str:
+            assert cancelled
+            started.set()
+            if cancelled.wait(18):
+                saw_cancel.set()
+            return super().execute(job, cancelled)
+
+    client = await Client.connect("127.0.0.1:7233")
+    queue = "cancel-" + uuid4().hex
+    job = Job("review", store(tmp_path))
+    actions = Delayed(tmp_path, ("legacy", "build", "fixture"))
+    async with worker(client, queue, actions), asyncio.timeout(35):
+        handle = await client.start_workflow(
+            QualityWorkflow.run,
+            job,
+            id=queue,
+            task_queue=queue,
+            execution_timeout=timedelta(seconds=30),
+        )
+        assert await asyncio.to_thread(started.wait, 10)
+        await handle.cancel()
+        with pytest.raises(WorkflowFailureError):
+            await handle.result()
+        assert await asyncio.to_thread(saw_cancel.wait, 12)
+        assert (await handle.describe()).status == WorkflowExecutionStatus.CANCELED
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "quality.sqlite3")) as db:
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name='reports'").fetchall()

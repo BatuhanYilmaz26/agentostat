@@ -8,7 +8,7 @@ The [one-command test](../examples/acceptance.py) writes synthetic evidence, bas
 | --- | --- | --- |
 | 6.0e, P6 | Clean [65423c8](https://github.com/BatuhanYilmaz26/agentostat/commit/65423c84096085b111d4a4941e3f7e1099dea2a6) archive and rebuilt wheel matched. Server imports and console entry points passed. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50505584719) runs file, deployment, syntax and dependency checks | Full installed runtime matrix, clean release environment, registry access, signing and publication. Keep the affected CX group isolated |
 | 6.1–3, 7.1–4 | Synthetic causal spans, balance oracle, sampling, blinded votes, disagreement and missing evidence | Independent data, calibrated limits, measurement of false merges and actual reviewer operations |
-| 8.2, 9.1–3 | Scheduled triggers and replay, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, upgrade history, model reflection, authentic reviewer decisions and measured canary/rollback |
+| 8.2, 9.1–3 | Scheduled triggers and replay, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, SDK upgrades, model reflection, authentic reviewer decisions and measured canary/rollback |
 | P1–P5 | Signed tokens, forced row security, recovery, change feed, bounded service and one-shot probes | External issuer, production host and effect reconciliation, multi-partition recovery, retention, regional objectives and provider verification |
 | 9.4a–i | See [integration matrix](enterprise-integrations.md) for executable paths | Cloud, cluster, live observability, authenticated delegation, enterprise search, warehouse and notification acceptance depend on specific hosts |
 
@@ -168,7 +168,7 @@ uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
 
 ## Temporal schedule lifecycle
 
-[Schedule tests](../tests/integration/test_quality_jobs.py) on Temporal Python 1.38.0 use disposable schedules, explicit triggers, workflow replay for review, candidate and synthesis jobs, cancellation before a replacement worker starts, expiry rejection and schedule cleanup. [Operating guide](schedules.md). Cross-version replay, long-running cadence, in-flight cancellation and hosted mTLS still require drills.
+[Schedule tests](../tests/integration/test_quality_jobs.py) on Temporal Python 1.38.0 use disposable schedules, explicit triggers, workflow replay for review, candidate and synthesis jobs, cancellation before a replacement worker starts, expiry rejection and schedule cleanup. [Operating guide](schedules.md). A delayed activity received cancellation through heartbeats and rolled back without a report. A simulated clock advanced past expiry during computation and blocked the write. The [replay fixture](../tests/fixtures/quality-v1.json) retains eleven sanitized events from a synthetic review run with the earlier [worker definition](https://github.com/BatuhanYilmaz26/agentostat/blob/b5e4de7b44e0315827f604ed832dc0308c727314/examples/quality_jobs.py) and the same SDK. The current worker [replayed](https://docs.temporal.io/develop/python/best-practices/testing-suite) the pre-expiry job. This checks workflow command compatibility. SDK upgrades, a cancellation arriving after the final check, long-running cadence and hosted mTLS remain separate concerns.
 
 ## Deployment contracts
 

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import re
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -81,6 +82,7 @@ class QualityWorkflow:
             LocalActivities.run,
             job,
             start_to_close_timeout=timedelta(seconds=30),
+            heartbeat_timeout=timedelta(seconds=5),
             schedule_to_close_timeout=timedelta(minutes=3),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
@@ -111,7 +113,7 @@ class LocalActivities:
             raise ValueError("Changed evidence")
         return cases
 
-    def execute(self, job: Job) -> str:
+    def execute(self, job: Job, cancelled: threading.Event | None = None) -> str:
         job.check()
         if self.require_expiry and job.expires is None:
             raise ValueError("Missing job expiry")
@@ -142,19 +144,39 @@ class LocalActivities:
         db = sqlite3.connect(self.root / "quality.sqlite3")
         try:
             with db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS reports("
                     "digest TEXT PRIMARY KEY, body TEXT NOT NULL)"
                 )
+                job.check()
+                if cancelled and cancelled.is_set():
+                    raise ValueError("Cancelled")
                 db.execute("INSERT OR IGNORE INTO reports VALUES(?,?)", (result, body))
+                if db.execute("SELECT body FROM reports WHERE digest=?", (result,)).fetchone() != (
+                    body,
+                ):
+                    raise ValueError("Conflicting result")
+                job.check()
+                if cancelled and cancelled.is_set():
+                    raise ValueError("Cancelled")
         finally:
             db.close()
         return result
 
     @activity.defn(name="agentostat.compute.v1")
     async def run(self, job: Job) -> str:
+        cancelled = threading.Event()
+        task = asyncio.create_task(asyncio.to_thread(self.execute, job, cancelled))
         try:
-            return await asyncio.to_thread(self.execute, job)
+            while not task.done():
+                activity.heartbeat()
+                await asyncio.wait({task}, timeout=1)
+            return task.result()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         except (ValueError, OSError):
             raise ApplicationError("Invalid or unavailable input", non_retryable=True) from None
 
