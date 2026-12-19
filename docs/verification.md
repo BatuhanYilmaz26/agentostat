@@ -209,3 +209,7 @@ The [restore drill](../tests/integration/test_review_server.py) now restores bot
 ## Service monitoring
 
 [ASGI tests](../tests/unit/test_metrics.py) exercise disabled scraping, rotation, invalid credentials, bounded labels, failed checks inside successful responses, saturation and cancellation. The [dashboard](../configs/agentostat-dashboard.json) queries were checked against exported metric names. A real Prometheus scrape and Grafana rendering have not been verified.
+
+## Field audit
+
+[Audit tests](../tests/unit/test_field.py) exercise a fixed synthetic population of 24, 120 seeded draws, two sampling rates, forced inclusion, incomplete inputs, duplicate pair labels, disagreement, false merges and false splits. Independent expert labels and representative field data remain outstanding.

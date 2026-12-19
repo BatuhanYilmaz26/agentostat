@@ -34,7 +34,10 @@ def _build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser("review", help="Sample a scoped suite for independent review.")
     audit.add_argument("suite", type=Path)
     audit.add_argument("--seed", type=int, required=True)
-    audit.add_argument("--floor", type=float, required=True)
+    design = audit.add_mutually_exclusive_group(required=True)
+    design.add_argument("--floor", type=float)
+    design.add_argument("--frame", type=Path)
+    audit.add_argument("--pairs", type=Path)
     audit.add_argument("--labels", type=Path)
     audit.add_argument("--missing", type=int, default=0)
     audit.add_argument("--output", type=Path)
@@ -118,23 +121,44 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from quality_engine.review import Label, review
 
-            labels = None
-            if args.labels:
-                with args.labels.open("rb") as source:
+            def read_json(path: Path) -> object:
+                with path.open("rb") as source:
                     raw = source.read(MAX_REPORT_BYTES + 1)
                 if len(raw) > MAX_REPORT_BYTES:
-                    raise ValueError("Oversized label file")
-                labels = TypeAdapter(dict[str, list[Label]]).validate_python(
-                    json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+                    raise ValueError("Oversized audit file")
+                return json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+
+            labels = None
+            if args.labels:
+                labels = TypeAdapter(dict[str, list[Label]]).validate_python(read_json(args.labels))
+            cases = load_replay_suite(args.suite)
+            if args.frame:
+                from quality_engine.field import Frame, Pair, assess
+
+                if args.missing:
+                    raise ValueError("Frame supplies the population")
+                pairs = (
+                    TypeAdapter(list[Pair]).validate_python(read_json(args.pairs))
+                    if args.pairs
+                    else []
                 )
-            result = review(
-                load_replay_suite(args.suite),
-                seed=args.seed,
-                floor=args.floor,
-                labels=labels,
-                missing=args.missing,
-            )
-            body = result.model_dump_json(indent=2) + "\n"
+                body = (
+                    assess(
+                        cases,
+                        Frame.model_validate(read_json(args.frame)),
+                        seed=args.seed,
+                        labels=labels,
+                        pairs=pairs,
+                    ).model_dump_json(indent=2)
+                    + "\n"
+                )
+            else:
+                if args.pairs:
+                    raise ValueError("Pairs require a frame")
+                result = review(
+                    cases, seed=args.seed, floor=args.floor, labels=labels, missing=args.missing
+                )
+                body = result.model_dump_json(indent=2) + "\n"
             if args.output:
                 _write_text(args.output, body)
             else:
@@ -183,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_text(args.markdown, markdown_payload)
         print(json_payload, end="") if args.as_json else print(markdown_payload, end="")
         return comparison.exit_code
-    except (ReplaySuiteError, ValueError, OSError, RecursionError):
+    except (ReplaySuiteError, ValueError, OSError, RecursionError, OverflowError):
         print("Invalid or unreadable input. No release decision.", file=sys.stderr)
         return EXIT_INVALID
 

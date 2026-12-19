@@ -84,7 +84,9 @@ See [causal evaluation](docs/evaluation.md#causal-span-gate) for the in-memory t
 uv run --offline --no-sync python -m quality_engine.replay.cli review docs/contracts/candidate.jsonl --seed 42 --floor 1
 ```
 
-A successful export returns 0 even when the queue contains failures. Use replay and compare for CI. Keep run IDs unique. Supply a fraction in (0, 1] for the random cohort. Failures and incomplete checks are always selected. The optional `--labels` JSON maps case IDs to lists of `reviewer`, `criterion`, `event_id` and Boolean `passed` records. See [the nine criteria](src/quality_engine/review.py). Unresolved judgments remain unknown. Two different reviewer IDs cannot establish independence by themselves. Supply the number of absent runs via `--missing`. Estimates assume a complete sampling frame, independently chosen seed and complete selected outcomes.
+A successful export returns 0 even when the queue contains failures. Use replay and compare for CI. Keep run IDs unique. Supply a fraction between 2⁻⁵³ and 1 inclusive for the random cohort. Failures and incomplete checks are always selected. The optional `--labels` JSON maps case IDs to lists of `reviewer`, `criterion`, `event_id` and Boolean `passed` records. See [the nine criteria](src/quality_engine/review.py). Unresolved judgments remain unknown. Two different reviewer IDs cannot establish independence by themselves. Supply the number of absent runs via `--missing`. Estimates assume a complete sampling frame, independently chosen seed and complete selected outcomes.
+
+For checks against a complete host manifest, use the [stratified field audit](docs/evaluation.md#stratified-field-audit).
 
 ## Compare two retrieval methods
 

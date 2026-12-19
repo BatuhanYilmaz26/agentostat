@@ -107,3 +107,17 @@ uv run --offline --no-sync python -m examples.optimizer_benchmark artifacts/sear
 ```
 
 The manual rule takes the newest revision. Simple search enumerates four allowed rules. GEPA uses [grouped scoring](https://gepa-ai.github.io/gepa/api/optimize_anything/optimize_anything/) and one deterministic feedback proposal. No reflection model is configured. Both search arms spend eight development scores. Each arm then receives two validation cases and three held-out cases. Validation ties favor the first arm in manual, simple, GEPA order. The runner writes selection.json before scoring held-out cases. Check its digest against report.json and bind the actual reviewed artifact separately. Only a draft can result. A test failure blocks the draft without switching candidates.
+
+## Stratified field audit
+
+For production analysis, fix inclusion probabilities and an independent seed before inspecting outcomes. Obtain the population from the host's outbox. Drawing the expected set from received traces would hide missing runs. Verify origin, retention permission and region at the host.
+
+```powershell
+python -m quality_engine.replay.cli review suite.jsonl --frame frame.json --seed 7 --labels votes.json --pairs pairs.json --output audit.json
+```
+
+[Frame](../src/quality_engine/field.py) accepts seed, partition, members and probabilities. Partition is the canonical digest of tenant, project and environment in order. Members maps case ID to run_id, digest of the normalized replay envelope, stratum and optional boolean alert. Probabilities maps each stratum to a number between 2⁻⁵³ and 1 inclusive. Triggered cases always have inclusion probability one. A frame replaces both --floor and --missing. Never mix the replay partition digest with the region-inclusive review database boundary.
+
+The optional pairs file is a list of independent duplicate judgments, for example `[{"left":"case1","right":"case2","same":true}]`. The scorer treats overlapping failure groups as a predicted match. It reports false merges, false splits and both correct categories separately. A missing case or absent cluster is unavailable. Neither the group digest nor the absence of an incident proves semantic identity. Avoid inferring population accuracy from a convenience sample.
+
+The [tests](../tests/unit/test_field.py) give a complete generation example. Counts of agreement, dispute and insufficient evidence apply to selected rows per criterion. The design-based total sums 1/p for each observed failure. Under independent Bernoulli draws the estimated variance sums (1-p)/p² over the same failures. Its square root is a standard error, not a confidence bound. Suppress the estimate if outcomes are unknown or input runs are missing. Suppress the standard error when a partial sample finds no randomly selected failures. No statistical estimate authorizes release.

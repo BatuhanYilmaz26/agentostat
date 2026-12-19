@@ -78,9 +78,20 @@ def review(
     alerts: frozenset[str] = frozenset(),
     strata: Mapping[str, str] | None = None,
     missing: int = 0,
+    probabilities: Mapping[str, float] | None = None,
 ) -> Audit:
     """Bernoulli audit within strata. Supply independent blinded labels by case."""
-    if not 0 < floor <= 1 or missing < 0:
+    if (
+        type(floor) not in (int, float)
+        or not 2**-53 <= floor <= 1
+        or type(missing) is not int
+        or missing < 0
+        or type(seed) is not int
+        or any(
+            type(p) not in (int, float) or not 2**-53 <= p <= 1
+            for p in (probabilities or {}).values()
+        )
+    ):
         raise ValueError("Invalid sampling design")
     report = run_replay_suite(cases)
     ids = {c.case_id for c in cases}
@@ -98,7 +109,7 @@ def review(
         sizes[stratum] += 1
         results = [r for r in report.results if r.case_id == key]
         forced = key in alerts or any(r.verdict != "pass" for r in results)
-        p = 1.0 if forced else floor
+        p = 1.0 if forced else (probabilities or {}).get(stratum, floor)
         # Derive a stable draw independent of file order and partition size.
         rng = random.Random(
             canonical_digest([seed, case.scope.partition_key, stratum, case.scope.run_id])
