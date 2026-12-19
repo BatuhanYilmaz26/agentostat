@@ -91,7 +91,7 @@ The local uv audit reported no known advisories for the 36 core packages on the 
 ```powershell
 uv lock --check
 uv pip check
-uv audit --frozen --no-build --no-extra cx-app --no-extra rag-app --no-extra dev
+uv audit --frozen --no-build --no-group cx-lab --no-group checks --no-group rag-lab --no-extra server
 uv audit --frozen --no-build
 uv tree --frozen --invert --package orjson
 ```
@@ -99,3 +99,15 @@ uv tree --frozen --invert --package orjson
 ## Open engineering work
 
 The next release decisions concern dependency isolation, distribution and externally qualified deployments. The [enterprise matrix](enterprise-integrations.md) assigns tests to individual adapters. The [production drills](production.md) describe the checks required before using protected data or executing real transactions.
+
+## Reproducible distribution check
+
+Run `python tests/release_check.py dist/check-001` from the checkout with the pinned
+Hatchling backend, locked runtime and uv already available. Use a new directory each
+time. This checks exact archive membership, byte-identical wheel reconstruction from
+the sdist, two isolated CLI replays with existing dependencies, and a locked server
+CycloneDX inventory. The manifest records dirty state, revision and file hashes.
+It does not install dependencies, sign or upload anything. Reject dirty builds.
+The checkout-only CX, RAG and checks groups are absent from wheel extras. The server
+audit covered 41 packages with no reported advisories at the time of this check.
+The separate CX lab advisory remains open.

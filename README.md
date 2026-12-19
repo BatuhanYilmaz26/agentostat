@@ -9,7 +9,7 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 | Example | What you can test locally | Requirements |
 | --- | --- | --- |
 | [Coding agent](docs/contracts/README.md) | Catch a false success claim or a build on the wrong revision | Python 3.12+ |
-| [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval extra |
+| [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
 | [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host extras, development tools and Docker |
 
 The name comes from *allostasis*, achieving stability through change. This repository is a local engineering preview. The examples use synthetic data.
@@ -66,10 +66,10 @@ A successful export returns 0 even when the queue contains failures. Use replay 
 
 ## Compare two retrieval methods
 
-Use Python 3.12+ and uv from a Git checkout. The development run was on Python 3.14. For the retrieval experiment, only the RAG extra is needed. No Docker, model weights, API keys or cloud account are required after setup.
+Use Python 3.12+ and uv from a Git checkout. The development run was on Python 3.14. For the retrieval experiment, only the RAG group is needed. No Docker, model weights, API keys or cloud account are required after setup.
 
 ```powershell
-uv sync --locked --extra rag-app
+uv sync --locked --group rag-lab
 uv run --no-sync python -m examples.evaluate
 ```
 
@@ -110,12 +110,12 @@ flowchart LR
 
 ## Run the checks
 
-**Dependency caveat.** The optional `cx-app` graph currently pulls in `orjson 3.13.0` with [open advisories](docs/verification.md#dependency-review). Keep that example isolated and use trusted synthetic inputs. The core and retrieval experiment can run without this extra.
+**Dependency caveat.** The checkout-only `cx-lab` group currently pulls in `orjson 3.13.0` with [open advisories](docs/verification.md#dependency-review). Keep that example isolated and use trusted synthetic inputs. The core and retrieval experiment can run without this group.
 
 The following full-suite setup includes both example hosts. The tests inject deterministic model outputs and HTTP failures. They exercise FastAPI, PydanticAI, LangGraph, MCP and OpenTelemetry without paid inference.
 
 ```powershell
-uv sync --locked --all-extras
+uv sync --locked --group checks --group rag-lab --group cx-lab --extra server
 uv run --no-sync ruff format --check src examples tests docs/contracts
 uv run --no-sync ruff check src examples tests docs/contracts
 uv run --no-sync mypy src examples tests docs/contracts
