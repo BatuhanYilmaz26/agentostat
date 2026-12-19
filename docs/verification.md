@@ -111,3 +111,7 @@ It does not install dependencies, sign or upload anything. Reject dirty builds.
 The checkout-only CX, RAG and checks groups are absent from wheel extras. The server
 audit covered 41 packages with no reported advisories at the time of this check.
 The separate CX lab advisory remains open.
+
+## Cloud probe
+
+[Setup and cost controls](cloud-sandbox.md) cover three native paths. The [probe tests](../tests/unit/test_cloud_probe.py) use CLI doubles and HTTP mock transports, including model mismatch, repeated approval, stale permits and wrong account. No provider qualification or billed consumption is established.

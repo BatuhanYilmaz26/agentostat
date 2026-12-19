@@ -1,6 +1,6 @@
 # Agentostat
 
-[Delivery plan and framework qualification](docs/delivery.md)
+[Delivery plan and framework qualification](docs/delivery.md) · [AWS, Google Cloud and Azure sandbox setup](docs/cloud-sandbox.md)
 
 **Check what an AI agent actually did, from build results to tool calls and retrieved evidence.**
 
@@ -10,7 +10,7 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 | --- | --- | --- |
 | [Coding agent](docs/contracts/README.md) | Catch a false success claim or a build on the wrong revision | Python 3.12+ |
 | [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
-| [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host extras, development tools and Docker |
+| [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host dependency groups, development tools and Docker |
 
 The name comes from *allostasis*, achieving stability through change. This repository is a local engineering preview. The examples use synthetic data.
 
