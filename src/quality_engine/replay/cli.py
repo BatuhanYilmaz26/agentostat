@@ -13,6 +13,7 @@ from quality_engine.replay.compare import (
 )
 from quality_engine.replay.engine import EXIT_INVALID, EXIT_PASS, ReplayReport, run_replay_suite
 from quality_engine.replay.loader import ReplaySuiteError, canonical_digest, load_replay_suite
+from quality_engine.replay.otel_importer import import_otel
 from quality_engine.replay.reporters import (
     render_comparison_json,
     render_comparison_junit,
@@ -30,6 +31,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    otel = sub.add_parser("import-otel", help="Project approved OTLP JSON spans to JSONL.")
+    otel.add_argument("export", type=Path)
+    otel.add_argument("--output", type=Path, required=True)
     val = sub.add_parser("validate", help="Validate one bounded JSONL replay suite.")
     val.add_argument("suite", type=Path, help="Path to a JSONL replay suite.")
 
@@ -102,6 +106,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_INVALID
 
     try:
+        if args.command == "import-otel":
+            data = import_otel(args.export)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open("x", encoding="utf-8", newline="\n") as dest:
+                dest.write(data)
+            return EXIT_PASS
         if args.command == "validate":
             envelopes = load_replay_suite(args.suite)
             digest = canonical_digest([env.model_dump(mode="json") for env in envelopes])

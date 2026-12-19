@@ -24,6 +24,26 @@ python docs/contracts/check_examples.py
 
 The agent claims success after its build failed. The checker points to the failed receipt and the claim. It also catches a pass on the wrong revision and marks a truncated run inconclusive. The self-test succeeds when all eight expected outcomes match, including the deliberate failures. This is a runnable design example for the replay CLI.
 
+## Replay your own synthetic cases
+
+Use the installed environment from the repository root. Start in an empty output directory. The importer refuses to overwrite an existing file.
+
+```powershell
+New-Item -ItemType Directory -Force artifacts
+uv run --offline --no-sync python -m examples.plain_python_replay --otel | Set-Content -Encoding ascii artifacts/spans.json
+uv run --offline --no-sync python -m quality_engine.replay.cli import-otel artifacts/spans.json --output artifacts/run.jsonl
+uv run --offline --no-sync python -m quality_engine.replay.cli replay artifacts/run.jsonl --output artifacts/report.json --junit artifacts/report.xml
+node examples/producer.ts | Set-Content -Encoding ascii artifacts/node.jsonl
+uv run --offline --no-sync python -m quality_engine.replay.cli replay artifacts/node.jsonl --output artifacts/node.json
+uv run --offline --no-sync python -m quality_engine.replay.cli compare artifacts/report.json artifacts/node.json --markdown artifacts/diff.md
+```
+
+The optional Node example uses built-in TypeScript support (tested on Node 26). Both producers should pass the same receipt check. Replay or compare returns 1 for a blocked result and 2 for invalid input. The eight-case fixture deliberately blocks. Compare matched cases only. The single candidate fixture cannot replace an eight-case suite. Treat reports as trusted CI artifacts. The digest checks consistency, with no authentication of the producer.
+
+The [OTLP JSON importer](src/quality_engine/replay/otel_importer.py) accepts one bounded export up to 8 MiB. Emit one span per event with a unique nonzero trace/span pair. Set the string attribute `agentostat.event` to a JSON object with `case_id`, `payload_version`, `expected_events`, `terminal_state`, `revisions` and `event` as in the [producer](examples/plain_python_replay.py). Use one independent case and run per execution. Include a stable intent across attempts. A complete run requires contiguous positions up to the declared count. Missing required claim records can invalidate the file. Reconcile entire missing runs against an external manifest.
+
+Use only synthetic or pre-redacted opaque identifiers. Other span attributes are discarded. The importer cannot detect personal data encoded in IDs or derive business facts from arbitrary GenAI spans. It never fetches references. Inspect the [portable schema](src/quality_engine/schemas/replay.py) for limits and [Node example](examples/producer.ts) for direct JSONL.
+
 ## Compare two retrieval methods
 
 Use Python 3.12+ and uv from a Git checkout. The development run was on Python 3.14. For the retrieval experiment, only the RAG extra is needed. No Docker, model weights, API keys or cloud account are required after setup.

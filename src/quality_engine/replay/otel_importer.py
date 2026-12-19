@@ -1,0 +1,177 @@
+"""Read the application evidence projection from OTLP/HTTP JSON exports."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from quality_engine.replay.engine import run_replay_suite
+from quality_engine.schemas.replay import (
+    MAX_CASES_PER_SUITE,
+    MAX_EVENTS_PER_RUN,
+    MAX_LINE_BYTES,
+    ReplayEnvelope,
+    ReplayEvent,
+    RevisionSet,
+    ScopeToken,
+    TerminalState,
+    reject_duplicate_keys,
+)
+
+MAX_EXPORT_BYTES = 8 * 1024 * 1024
+ATTRIBUTE = "agentostat.event"
+_FIELDS = {
+    "build_claimed": {"revision"},
+    "build_passed": {"revision"},
+    "build_failed": {"revision"},
+    "tool_proposed": {"tool_name", "idempotency_key", "amount", "currency"},
+    "tool_receipt": {"tool_name", "idempotency_key", "amount", "currency", "status"},
+    "approval_signal": {"idempotency_key", "approved"},
+    "decision_gate": {"idempotency_key", "action"},
+    "retrieval": {"active_doc_ids", "stale_doc_ids"},
+    "citation_claim": {"cited_doc_ids", "abstained", "content_available"},
+}
+
+
+class Projection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    case_id: ScopeToken
+    payload_version: str
+    expected_events: int = Field(ge=1, le=MAX_EVENTS_PER_RUN)
+    terminal_state: TerminalState
+    revisions: RevisionSet
+    event: ReplayEvent
+
+
+def _spans(root: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes = [root]
+    for key in ("resourceSpans", "scopeSpans", "spans"):
+        children = []
+        for node in nodes:
+            if not isinstance(node.get(key), list):
+                raise ValueError("Malformed OTLP span group")
+            for child in node[key]:
+                if not isinstance(child, dict):
+                    raise ValueError("Malformed OTLP object")
+                children.append(child)
+        nodes = children
+    return nodes
+
+
+def _id(span: dict[str, Any], name: str, size: int) -> str:
+    val = span[name]
+    if (
+        not isinstance(val, str)
+        or len(val) != size
+        or not re.fullmatch("[a-fA-F0-9]+", val)
+        or not int(val, 16)
+    ):
+        raise ValueError("Invalid OTLP identifier")
+    return val.lower()
+
+
+def _project(span: dict[str, Any]) -> Projection | None:
+    attrs = span.get("attributes", [])
+    if not isinstance(attrs, list) or any(not isinstance(a, dict) for a in attrs):
+        raise ValueError("Invalid span attributes")
+    values = [a["value"] for a in attrs if a.get("key") == ATTRIBUTE]
+    if not values:
+        return None
+    if len(values) != 1 or not isinstance(values[0], dict) or set(values[0]) != {"stringValue"}:
+        raise ValueError("Invalid evidence attribute")
+    raw = values[0]["stringValue"]
+    if not isinstance(raw, str) or len(raw) > MAX_LINE_BYTES:
+        raise ValueError("Invalid evidence projection")
+    item = Projection.model_validate(json.loads(raw, object_pairs_hook=reject_duplicate_keys))
+    ev = item.event
+    if (
+        ev.trace_id
+        or ev.span_id
+        or ev.evidence_refs
+        or ev.content_class == "restricted"
+        or ev.revisions != item.revisions
+        or ev.seq > item.expected_events
+        or ev.payload.keys() - _FIELDS[ev.kind]
+    ):
+        raise ValueError("Unexpected projection data")
+    for key, value in ev.payload.items():
+        if key in {"approved", "content_available", "abstained"}:
+            if type(value) is not bool:
+                raise ValueError("Invalid Boolean")
+            continue
+        tokens = value if key.endswith("_ids") and isinstance(value, list) else [value]
+        if any(
+            not isinstance(t, str) or not re.fullmatch(r"[a-zA-Z0-9_:@./+-]{1,128}", t)
+            for t in tokens
+        ):
+            raise ValueError("Expected bounded opaque identifier")
+    return item.model_copy(
+        update={
+            "event": ev.model_copy(
+                update={"trace_id": _id(span, "traceId", 32), "span_id": _id(span, "spanId", 16)}
+            )
+        }
+    )
+
+
+def import_otel(path: Path) -> str:
+    """Return replayable JSONL only after validating the entire export."""
+    with path.open("rb") as source:
+        raw = source.read(MAX_EXPORT_BYTES + 1)
+    if len(raw) > MAX_EXPORT_BYTES:
+        raise ValueError("OTLP export exceeds limit")
+    groups: dict[str, list[Projection]] = {}
+    by_span: dict[tuple[str | None, str | None], Projection] = {}
+    runs: dict[str, str] = {}
+    try:
+        root = json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+        if not isinstance(root, dict):
+            raise ValueError("Expected OTLP object")
+        for span in _spans(root):
+            item = _project(span)
+            if item is None:
+                continue
+            ev = item.event
+            identity = (ev.trace_id, ev.span_id)
+            if identity in by_span:
+                if by_span[identity] != item:
+                    raise ValueError("Conflicting span")
+                continue
+            by_span[identity] = item
+            if runs.setdefault(ev.scope.run_id, item.case_id) != item.case_id:
+                raise ValueError("Run reused across cases")
+            group = groups.setdefault(item.case_id, [])
+            if len(groups) > MAX_CASES_PER_SUITE or len(group) >= item.expected_events:
+                raise ValueError("Export exceeds expected size")
+            if group and group[0].model_dump(exclude={"event"}) != item.model_dump(
+                exclude={"event"}
+            ):
+                raise ValueError("Conflicting run metadata")
+            group.append(item)
+    except (KeyError, TypeError, RecursionError) as exc:
+        raise ValueError("Malformed OTLP JSON") from exc
+    envelopes = []
+    lines = []
+    for case, group in sorted(groups.items()):
+        head = group[0]
+        events = sorted([p.event for p in group], key=lambda e: e.seq)
+        env = ReplayEnvelope.model_validate(
+            dict(
+                case_id=case,
+                scope=head.event.scope,
+                payload_version=head.payload_version,
+                events=events,
+                revisions=head.revisions,
+                terminal_state=head.terminal_state,
+                complete=len(events) == head.expected_events and head.terminal_state == "completed",
+            )
+        )
+        line = env.model_dump_json(exclude_none=True) + "\n"
+        if len(line.encode()) > MAX_LINE_BYTES:
+            raise ValueError("Projected run exceeds replay limit")
+        envelopes.append(env)
+        lines.append(line)
+    run_replay_suite(envelopes)
+    return "".join(lines)
