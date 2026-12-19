@@ -20,6 +20,14 @@ Start with one customer workflow. Import a failed agent run, convert it into a r
 
 Offer **native adapters** where the product must translate provider semantics. Offer **protocol compatibility** for shared wire formats, with named implementations tested separately. Offer **deployment recipes** for infrastructure that runs existing components. Keep the distinction in the README and any marketplace listing.
 
+## Native reference adapters
+
+[Provider module](../src/quality_engine/providers.py) · [synthetic contract tests](../tests/unit/test_providers.py)
+
+- Bedrock accepts a caller-owned regional Runtime client with an explicit approved deployment tuple. The host sets credentials, destination, socket timeouts, retry limits and budget. [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) and buffered ConverseStream use text only. The adapter checks input and output via [ApplyGuardrail](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ApplyGuardrail.html) and closes the stream on failure. Include both assessment calls in the budget. The generation reports the requested model only. Establish actual deployment provenance separately before using a result for calibration.
+- The [LangSmith Raven-1 beta](https://docs.langchain.com/langsmith/trajectory-model-llm-gateway) requires access and explicit US routing approval. Disable it for strict EU data. Supply a dedicated caller-owned HTTPX client and synthetic text only. The supported subset sends 1–10 binary questions. Each evidence quotation must match one original text field at the returned Unicode code point offsets. Missing or unsupported evidence requires review. Scores confer no authority. The adapter does not submit arbitrary stored traces.
+- Both paths are opt-in library calls. Tests substitute the network boundary. No cloud account, entitlement, performance, price, quota, regional guarantee or end-to-end live route was verified.
+
 ## First production slice · AWS without a gateway
 
 A team already using Bedrock should be able to evaluate runs without rerouting inference. First add a passive importer. Next support optional native generation for replay. Only then consider online checks. Each mode can be disabled independently.

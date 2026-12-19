@@ -160,7 +160,7 @@ Live inference requires provider credentials corresponding to [the routing confi
 
 The demo trusts host-supplied identity and approval data. The sandbox ledger lasts for the MCP server process. Keep the services on loopback. Content capture defaults off, and the collector masks selected patterns. No hosted model accuracy, calibration, cost or latency target has been established.
 
-The replay CLI produces JSON and JUnit reports and Markdown comparisons. Direct cloud adapters, authenticated production writes, managed continuous review and model-driven candidate search remain planned.
+The replay CLI produces JSON and JUnit reports and Markdown comparisons. Hosted provider acceptance, authenticated production writes, managed continuous review and model-driven candidate search remain planned.
 
 | To explore | Start here |
 | --- | --- |
