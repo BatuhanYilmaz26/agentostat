@@ -97,3 +97,13 @@ Convert a verified incident into a redacted failing case. Establish the current 
 Limit editable artifacts to a reviewed allowlist. Exclude authorization, access controls, evaluation labels, graders and release policy. Give the reflector minimized development feedback only. Reject any candidate violating a hard constraint before ranking utility, latency, cost and size. Use validation for selection, seal the winning digest, then run the independent comparison once.
 
 A reviewer sees exact changes, new failures, uncertainty, costs, unresolved evidence and rollback digest. Record approval against the identical artifact that was evaluated. Expire approval on change. Use shadow and canary exposure before widening. No optimizer or judge can merge, deploy or approve its own candidate.
+
+## Reproduce the search comparison
+
+Run the [GEPA comparison](../examples/optimizer_benchmark.py) with the locked evaluation-lab group. Supply a new directory each time.
+
+```powershell
+uv run --offline --no-sync python -m examples.optimizer_benchmark artifacts/search-001
+```
+
+The manual rule takes the newest revision. Simple search enumerates four allowed rules. GEPA uses [grouped scoring](https://gepa-ai.github.io/gepa/api/optimize_anything/optimize_anything/) and one deterministic feedback proposal. No reflection model is configured. Both search arms spend eight development scores. Each arm then receives two validation cases and three held-out cases. Validation ties favor the first arm in manual, simple, GEPA order. The runner writes selection.json before scoring held-out cases. Check its digest against report.json and bind the actual reviewed artifact separately. Only a draft can result. A test failure blocks the draft without switching candidates.
