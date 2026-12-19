@@ -213,3 +213,7 @@ The [restore drill](../tests/integration/test_review_server.py) now restores bot
 ## Field audit
 
 [Audit tests](../tests/unit/test_field.py) exercise a fixed synthetic population of 24, 120 seeded draws, two sampling rates, forced inclusion, incomplete inputs, duplicate pair labels, disagreement, false merges and false splits. Independent expert labels and representative field data remain outstanding.
+
+## Local evidence lifecycle
+
+[Archive tests](../tests/unit/test_archive.py) cover migration with an existing run, incomplete and inconsistent deployments, swapped references, cross-partition reads and cleanup, deadline changes, expiration before cleanup, bounded deletion and rejected re-ingestion. [Operational limits](production.md#synthetic-archive-retention) apply. This is synthetic SQLite evidence only.

@@ -113,3 +113,11 @@ Deploy sidecar and workers separately with immutable images, non-root processes,
 | Database and object-store restore into isolated environment | Verify digests, tombstones and grants before reopening. Reconcile outbox before writes | Actual data loss interval, recovery duration and signed checklist |
 
 Roll out offline, then shadow, then one opt-in tenant in advisory mode, then limited enforcement. Require sufficient exposure, reviewer capacity and rollback rehearsal at each transition. On incident stop new dispatch, preserve minimized evidence, revoke affected access, reconcile outstanding intents, restore verified versions and rerun the incident case before resuming.
+
+## Synthetic archive retention
+
+In the [draft example](../examples/draft_review.py), the [archive](../src/quality_engine/archive.py) stores a synthetic run and issues an internal reference. Resolution checks the authorized partition, run, body digest, content class and complete revision set across events. Obtain the expected revisions from the host deployment record in real integrations. The URI is only compared for equality. The resolver never opens a file or network address from it.
+
+Stop older writers and retain a backup before first use with existing data. The first open [adds a nullable deadline](https://www.sqlite.org/lang_altertable.html) to the local SQLite table. Historical rows and synthetic fixtures without a deadline remain available until explicitly erased. For expiring runs pass the host policy's absolute Unix second as `expires_at` on every identical `put` retry. Use a trustworthy clock. Reads exclude expired content and rollups count it as erased at query time.
+
+Schedule `archive.purge_expired(limit=100)` per partition. Each call returns the number of bodies cleared. Repeat until zero and alert on backlog. A tombstone retains the run ID, digest, deadline and offset to prevent resurrection. A rollup is insufficient proof of physical deletion. Verify the cleanup count separately. [SQLite secure deletion](https://www.sqlite.org/pragma.html#pragma_secure_delete) cannot clear external copies, backups or other stores. Restrict file access to the authorized operator.

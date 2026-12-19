@@ -26,7 +26,15 @@ def lookup(strategy: str, query: str) -> str:
 
 def run(run_id: str, strategy: str) -> ReplayEnvelope:
     scope = dict(tenant_id="demo", project_id="support_eu", environment="ci", run_id=run_id)
-    rev = dict(agent="release1", corpus="kb2", prompt="v1", adapter=strategy)
+    rev = dict(
+        agent="release1",
+        corpus="kb2",
+        prompt="v1",
+        adapter=strategy,
+        schema_version="knowledge/v1",
+        model_deployment="fixture",
+        policy="v2",
+    )
     return ReplayEnvelope.model_validate(
         dict(
             case_id="stale",
@@ -60,7 +68,8 @@ def demonstrate(output: Path) -> Draft:
     output.mkdir(parents=True, exist_ok=False)
     case = run("original", "first")
     archive = Archive(output / "evidence.sqlite3", case.scope.partition_key)
-    case = archive.get(archive.put(case, offset=1))
+    ref = archive.reference(archive.put(case, offset=1))
+    case = archive.resolve(ref, expected=case.revisions)
     row = review([case], seed=9, floor=0.05).rows[0]
     diagnosis = RCARecord(
         snapshot_revision="release1",
