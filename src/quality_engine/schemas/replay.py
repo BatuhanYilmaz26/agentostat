@@ -95,6 +95,11 @@ EventKind = Literal[
     "citation_claim",
     "decision_gate",
     "approval_signal",
+    "invoice_expected",
+    "invoice_extracted",
+    "delegation_granted",
+    "delegation_cancelled",
+    "delegation_used",
 ]
 
 
@@ -165,7 +170,9 @@ class ReplayEnvelope(BaseModel):
     model_config = _REPLAY_CONFIG
 
     envelope_version: Literal["replay/v1"] = ENVELOPE_SCHEMA_V1
-    payload_version: Literal["build/v1", "tool/v1", "knowledge/v1", "hybrid/v1"]
+    payload_version: Literal[
+        "build/v1", "tool/v1", "knowledge/v1", "hybrid/v1", "invoice/v1", "delegation/v1"
+    ]
     case_id: ScopeToken
     scope: RunScope
     complete: bool

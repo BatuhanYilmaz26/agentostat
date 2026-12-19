@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from examples.business_replay import example
 from examples.draft_review import demonstrate
 from examples.evaluate import evaluate
 from examples.optimizer_benchmark import benchmark, fixture
@@ -52,6 +53,33 @@ def walkthrough(root: Path) -> dict[str, Any]:
         ),
         0,
     )
+    for name, corrected in [("before", False), ("after", True)]:
+        path = root / f"workloads-{name}.jsonl"
+        path.write_text(
+            "".join(
+                json.dumps(example(f, corrected=corrected)) + "\n"
+                for f in ("invoice", "delegation")
+            ),
+            encoding="utf-8",
+        )
+        expect(
+            replay(["replay", str(path), "--output", str(path.with_suffix(".json"))]),
+            0 if corrected else 1,
+        )
+    expect(
+        replay(
+            [
+                "compare",
+                str(root / "workloads-before.json"),
+                str(root / "workloads-after.json"),
+                "--output",
+                str(root / "workloads.json"),
+            ]
+        ),
+        0,
+    )
+    if json.loads((root / "workloads.json").read_bytes())["fixed"] != 2:
+        raise RuntimeError("Unexpected workload results")
     counterexamples = subprocess.run(
         [sys.executable, "-m", "examples.span_evaluation", "--regressions"],
         capture_output=True,

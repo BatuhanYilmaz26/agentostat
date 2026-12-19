@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from quality_engine.replay.business import DELEGATION, INVOICE, validate_business
 from quality_engine.replay.engine import run_replay_suite
 from quality_engine.schemas.replay import (
     MAX_CASES_PER_SUITE,
@@ -93,10 +94,14 @@ def _project(span: dict[str, Any]) -> Projection | None:
         or ev.content_class == "restricted"
         or ev.revisions != item.revisions
         or ev.seq > item.expected_events
-        or ev.payload.keys() - _FIELDS[ev.kind]
+        or (ev.kind in _FIELDS and ev.payload.keys() - _FIELDS[ev.kind])
     ):
         raise ValueError("Unexpected projection data")
-    for key, value in ev.payload.items():
+    if ev.kind in INVOICE or ev.kind in DELEGATION:
+        validate_business(ev)
+    elif ev.kind not in _FIELDS:
+        raise ValueError("Unsupported projection")
+    for key, value in ev.payload.items() if ev.kind in _FIELDS else []:
         if key in {"approved", "content_available", "abstained"}:
             if type(value) is not bool:
                 raise ValueError("Invalid Boolean")

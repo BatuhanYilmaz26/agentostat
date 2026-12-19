@@ -24,7 +24,7 @@ Run the [offline acceptance walkthrough](examples/acceptance.py) from a checkout
 uv run --offline --no-sync python -m examples.acceptance
 ```
 
-Open the printed folder. Start with comparison.md to see a superseded citation fail and a corrected lookup pass. Then inspect summary.json for causal span failures, retrieval diagnostics, held-out search results and output hashes. baseline.xml and candidate.xml are the corresponding JUnit reports. A blocked baseline is expected. The optimizer can produce a draft only.
+Open the printed folder. Start with comparison.md to see a superseded citation fail and a corrected lookup pass. Then inspect summary.json for causal span failures, retrieval diagnostics, held-out search results and output hashes. baseline.xml and candidate.xml are the corresponding JUnit reports. A blocked baseline is expected. Open workloads.json to inspect the two [invoice and delegation fixes](docs/evaluation.md#invoice-and-delegation-replay). The optimizer can produce a draft only.
 
 | If you want to test | Use |
 | --- | --- |

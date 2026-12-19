@@ -17,6 +17,7 @@ def test_acceptance(tmp_path: Path) -> None:
     for name, value in saved["files"].items():
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == value
     assert {
+        "workloads.json",
         "baseline.xml",
         "candidate.xml",
         "comparison.md",

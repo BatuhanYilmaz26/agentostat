@@ -5,6 +5,7 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from quality_engine.replay.business import DELEGATION, INVOICE, evaluate_business
 from quality_engine.replay.checks import (
     DEFAULT_BUILD_POLICY,
     DEFAULT_KNOWLEDGE_POLICY,
@@ -17,7 +18,7 @@ from quality_engine.replay.loader import ReplaySuiteError, canonical_digest
 from quality_engine.schemas.replay import CheckResult, DigestToken, ReplayEnvelope, RevisionToken
 
 REPORT_SCHEMA_V1: Final = "report/v1"
-GRADER_VERSION: Final[str] = "replay-engine/0.1.2"
+GRADER_VERSION: Final[str] = "replay-engine/0.1.3"
 EXIT_PASS: Final = 0
 EXIT_BLOCKED: Final = 1
 EXIT_INVALID: Final = 2
@@ -64,6 +65,9 @@ def evaluate_envelope(
             evaluate_knowledge_claim(envelope, policy_id=policy_id or DEFAULT_KNOWLEDGE_POLICY)
         )
 
+    for family, events in (("invoice", INVOICE), ("delegation", DELEGATION)):
+        if prefix == family or kinds & events:
+            results.append(evaluate_business(envelope, family=family, policy_id=policy_id))
     if not results:
         raise ValueError(f"No applicable replay check for case '{envelope.case_id}'.")
     return sorted(results, key=lambda res: (res.case_id, res.check_id))

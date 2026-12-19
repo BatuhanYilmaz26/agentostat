@@ -237,3 +237,7 @@ Checked the [project releases](https://github.com/BatuhanYilmaz26/agentostat/rel
 The [backlog test](../tests/unit/load_replay.py) observed four pending Temporal activities with both worker slots occupied. During that interval the signed replay endpoint accepted 60 of 144 requests and returned 84 intentional 429 responses at concurrency 12. Successful p95 was 67.6 ms. All four reviews then completed with distinct digests. The same run without the backlog observed 112.1 ms at concurrency 12 and 14.6 ms at concurrency two, with the same status counts. These single local runs exercise bounded progress during a wait. They cannot establish a speedup, CPU isolation or hosted capacity.
 
 [Renderer tests](../tests/unit/test_deployment.py) cover opt-in metrics token mounts for both services without changing network access. They reject a trailing dash in a region that would create an invalid [namespace name](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/). No cluster was contacted.
+
+## Synthetic invoice and delegation cases
+
+The [workload tests](../tests/unit/test_business.py) exercise JSONL and OTLP parity, document changes, strict amount types, calendar validation, scoped permissions, cancellation, duplicate uses, expiry, missing evidence and mixed revisions. The [walkthrough](../examples/acceptance.py) blocks a tenfold invoice error and a new write permission, then counts two fixes. This tests deterministic receipt checks with independent fixture values. No OCR engine, remote delegate or production grant was used.

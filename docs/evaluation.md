@@ -129,3 +129,16 @@ The [draft walkthrough](../examples/draft_review.py) checks the selected review,
 Supply a [HarvestLedger](../src/quality_engine/drafts.py) per partition to record the source and rerun atomically. Repeated delivery returns the same receipt. Reassigning either run to different lineage fails. The SQLite rows hold scoped hashes and roles only. Keep the receipt with the protected draft and apply the host retention policy to both. Without a ledger, harvest is an in-memory check only.
 
 The example search and GEPA benchmark reject repeated queries, including normalized Unicode, case and whitespace variants. A family cannot span splits. Off-limits families must be declared before training. This catches mechanical duplicates. Semantic overlap and shared document lineage still need an independent review.
+
+## Invoice and delegation replay
+
+The [synthetic producer](../examples/business_replay.py) emits two JSONL cases. Run the [walkthrough](../examples/acceptance.py) to compare them. The files workloads-before.jsonl and workloads-after.jsonl contain the inputs. The comparison in workloads.json should show two fixes. The [checks](../src/quality_engine/replay/business.py) run through the same parser, HTTP service, review and CI comparison as earlier workloads.
+
+| Payload | Trusted evidence | Claim and rule |
+| --- | --- | --- |
+| invoice/v1 | One invoice_expected with document digest, opaque number, nonnegative integer total_minor, three uppercase currency letters and ISO due_date | One invoice_extracted must match every field exactly. Use minor units agreed by the host. A malformed date or float is invalid input |
+| delegation/v1 | One delegation_granted naming a task, resource, delegate, permitted operations and Unix expiry | One delegation_used must preserve task, resource and delegate, stay within permissions and lifetime and follow the grant. An earlier delegation_cancelled with empty payload blocks use |
+
+Bind each claim and optional cancellation to the source with parent_event_id. Provide timezone-aware event_time for grant and use. The sequence defines cancellation order. Pin agent, policy and schema version and carry the same revisions on every event. Missing evidence is inconclusive. Use synthetic data only. Real invoice contents, authorization, caller authentication and revocation enforcement stay with the host. An invoice oracle must be independent of the extraction result.
+
+These additive payloads use replay/v1 and grader replay-engine/0.1.3. Recompute both reports with the same grader before comparison. Older readers cannot consume the two new workload kinds. OTLP input still requires the explicit application projection.
