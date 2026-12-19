@@ -217,3 +217,7 @@ The [restore drill](../tests/integration/test_review_server.py) now restores bot
 ## Local evidence lifecycle
 
 [Archive tests](../tests/unit/test_archive.py) cover migration with an existing run, incomplete and inconsistent deployments, swapped references, cross-partition reads and cleanup, deadline changes, expiration before cleanup, bounded deletion and rejected re-ingestion. [Operational limits](production.md#synthetic-archive-retention) apply. This is synthetic SQLite evidence only.
+
+## Reproduction and split checks
+
+[Draft tests](../tests/unit/test_drafts.py) used four concurrent attempts with a single receipt and two run hashes. They rejected changed lineage, an unauthorized grant, a changed review, wrong partition and a normalized held-out query. The [GEPA comparison](../tests/unit/test_optimizer_benchmark.py) refused an aliased test input before creating a training directory.

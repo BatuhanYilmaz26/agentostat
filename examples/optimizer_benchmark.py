@@ -9,7 +9,7 @@ from typing import Any
 
 from gepa.optimize_anything import EngineConfig, GEPAConfig, ReflectionConfig, optimize_anything
 
-from quality_engine.drafts import Trial
+from quality_engine.drafts import Trial, validate_trials
 from quality_engine.optimizer import propose
 from quality_engine.replay import canonical_digest
 
@@ -69,6 +69,7 @@ def benchmark(root: Path, rows: Sequence[Trial]) -> dict[str, Any]:
     )
     if not dev or not val or not test:
         raise ValueError("Missing independent split")
+    validate_trials(rows)
     root.mkdir(exist_ok=False, parents=True)
     budget = len(dev) * len(RULES)
     config = GEPAConfig(

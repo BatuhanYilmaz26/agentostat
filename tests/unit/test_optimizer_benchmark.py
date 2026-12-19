@@ -26,3 +26,11 @@ def test_gepa_comparison(tmp_path: Path) -> None:
     assert benchmark(tmp_path / "rejected", records)["state"] == "blocked"
     with pytest.raises(ValueError):
         select("unapproved", "1:1")
+
+
+def test_alias_leak_rejected_before_training(tmp_path: Path) -> None:
+    rows = fixture()
+    rows[-1] = replace(rows[-1], query=" " + rows[0].query + " ")
+    with pytest.raises(ValueError, match="Contaminated"):
+        benchmark(tmp_path / "no", rows)
+    assert not (tmp_path / "no").exists()

@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from quality_engine.archive import Archive
-from quality_engine.drafts import Draft, Trial, harvest, search
+from quality_engine.drafts import Draft, HarvestLedger, Trial, harvest, search
 from quality_engine.replay import compare_reports, run_replay_suite
 from quality_engine.review import Snapshot, review
 from quality_engine.schemas.insights import FaultLayer, RCARecord
@@ -90,6 +90,7 @@ def demonstrate(output: Path) -> Draft:
         held_out=frozenset({"shipping", "hours"}),
         reviewer="reviewer",
         authorized=True,
+        ledger=HarvestLedger(output / "harvest.sqlite3", case.scope.partition_key),
         diagnosis_digest=snapshot.validate(case, diagnosis),
     )
     trials = [

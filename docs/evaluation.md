@@ -121,3 +121,11 @@ python -m quality_engine.replay.cli review suite.jsonl --frame frame.json --seed
 The optional pairs file is a list of independent duplicate judgments, for example `[{"left":"case1","right":"case2","same":true}]`. The scorer treats overlapping failure groups as a predicted match. It reports false merges, false splits and both correct categories separately. A missing case or absent cluster is unavailable. Neither the group digest nor the absence of an incident proves semantic identity. Avoid inferring population accuracy from a convenience sample.
 
 The [tests](../tests/unit/test_field.py) give a complete generation example. Counts of agreement, dispute and insufficient evidence apply to selected rows per criterion. The design-based total sums 1/p for each observed failure. Under independent Bernoulli draws the estimated variance sums (1-p)/p² over the same failures. Its square root is a standard error, not a confidence bound. Suppress the estimate if outcomes are unknown or input runs are missing. Suppress the standard error when a partial sample finds no randomly selected failures. No statistical estimate authorizes release.
+
+## Reproducing and registering a failure
+
+The [draft walkthrough](../examples/draft_review.py) checks the selected review, original event scope and deployment, a new run ID, the diagnosis digest format and the replayed failure. A trusted host supplies the reviewer, authorization and diagnosis. Those inputs need independent verification at the host boundary. The synthetic grant used here cannot promote a draft.
+
+Supply a [HarvestLedger](../src/quality_engine/drafts.py) per partition to record the source and rerun atomically. Repeated delivery returns the same receipt. Reassigning either run to different lineage fails. The SQLite rows hold scoped hashes and roles only. Keep the receipt with the protected draft and apply the host retention policy to both. Without a ledger, harvest is an in-memory check only.
+
+The example search and GEPA benchmark reject repeated queries, including normalized Unicode, case and whitespace variants. A family cannot span splits. Off-limits families must be declared before training. This catches mechanical duplicates. Semantic overlap and shared document lineage still need an independent review.

@@ -35,3 +35,5 @@ def test_grouped_search() -> None:
         run(2, Trial("a", "test", "a@2", "a@2"))
     with pytest.raises(ValueError):
         run(2, Trial("private", "development", "a@2", "a@2"))
+    with pytest.raises(ValueError):
+        run(2, Trial(" PRIVATE ", "development", "a@2", "a@2"))

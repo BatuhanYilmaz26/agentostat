@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
-from quality_engine.drafts import Trial
+from quality_engine.drafts import Trial, normalized_key, validate_trials
 
 
 @dataclass(frozen=True)
@@ -25,9 +25,13 @@ def propose(
     forbidden: frozenset[str],
 ) -> Proposal:
     """Search synthetic development rows only. Preserve validation for independent search()."""
+    development = tuple(development)
+    groups = validate_trials(development)
     if (
         not development
-        or any(t.split != "development" or t.family in forbidden for t in development)
+        or set(groups.values()) != {"development"}
+        or any(normalized_key(name) in groups for name in forbidden)
+        or type(max_pairs) is not int
         or max_pairs < 1
         or config is None
         or not seed.strip()

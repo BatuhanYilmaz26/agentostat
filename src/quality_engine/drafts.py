@@ -1,7 +1,12 @@
 """Local draft-only improvement. No deployment client or production credentials."""
 
+import re
+import sqlite3
+import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Literal
 
 from quality_engine.replay import canonical_digest, run_replay_suite
@@ -18,6 +23,49 @@ class Reproduction:
     reviewer: str
 
 
+@dataclass(frozen=True)
+class HarvestLedger:
+    """One trusted synthetic ledger per partition. No evidence or evaluator text stored."""
+
+    database: Path
+    partition: tuple[str, str, str]
+
+    def record(self, case: ReplayEnvelope, rerun: ReplayEnvelope, receipt: Reproduction) -> bool:
+        if (
+            case.scope.partition_key != self.partition
+            or not case.scope.same_partition(rerun.scope)
+            or receipt.source_digest != canonical_digest(case.model_dump(mode="json"))
+            or receipt.replay_digest != run_replay_suite([rerun]).suite_digest
+        ):
+            raise ValueError("Mismatched lineage")
+        scope = canonical_digest(self.partition)
+        source = canonical_digest([scope, case.scope.run_id])
+        replay = canonical_digest([scope, rerun.scope.run_id])
+        fingerprint = canonical_digest(asdict(receipt))
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS harvest("
+                "run TEXT PRIMARY KEY, receipt TEXT NOT NULL, role TEXT NOT NULL)"
+            )
+            previous = dict(
+                db.execute("SELECT run,receipt FROM harvest WHERE run IN (?,?)", (source, replay))
+            )
+            if previous:
+                if previous != {source: fingerprint, replay: fingerprint}:
+                    raise ValueError("Conflicting harvest")
+                return False
+            db.executemany(
+                "INSERT INTO harvest VALUES (?,?,?)",
+                [(source, fingerprint, "source"), (replay, fingerprint, "replay")],
+            )
+            return True
+
+
+def normalized_key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def harvest(
     case: ReplayEnvelope,
     observed: Review,
@@ -28,14 +76,17 @@ def harvest(
     reviewer: str,
     authorized: bool,
     diagnosis_digest: str,
+    ledger: HarvestLedger | None = None,
 ) -> Reproduction:
     """The host supplies an independently executed synthetic case and trusted grant."""
     if (
         authorized is not True
-        or not reviewer
-        or not diagnosis_digest
-        or not family
-        or family in held_out
+        or not reviewer.strip()
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", diagnosis_digest)
+        or not normalized_key(family)
+        or normalized_key(family) in {normalized_key(f) for f in held_out}
+        or not observed.selected
+        or observed.run_id != case.scope.run_id
         or observed.outcome != "fail"
         or observed.case_id != case.case_id
         or observed.source_digest != canonical_digest(case.model_dump(mode="json"))
@@ -44,16 +95,23 @@ def harvest(
         or case.case_id != rerun.case_id
         or case.revisions != rerun.revisions
         or case.payload_version != rerun.payload_version
-        or any(e.content_class != "synthetic" or e.evidence_refs for e in rerun.events)
+        or any(
+            e.content_class != "synthetic" or e.evidence_refs for e in [*case.events, *rerun.events]
+        )
+        or case.revisions.unknown_fields
+        or any(e.revisions != case.revisions for e in [*case.events, *rerun.events])
     ):
         raise ValueError("Ineligible reproduction")
     before = run_replay_suite([case])
     after = run_replay_suite([rerun])
     if not before.failed or before.inconclusive or before.results != after.results:
         raise ValueError("Failure did not reproduce")
-    return Reproduction(
+    receipt = Reproduction(
         observed.source_digest, after.suite_digest, family, diagnosis_digest, reviewer
     )
+    if ledger is not None:
+        ledger.record(case, rerun, receipt)
+    return receipt
 
 
 @dataclass(frozen=True)
@@ -62,6 +120,24 @@ class Trial:
     split: Literal["development", "validation", "test"]
     query: str
     gold: str
+
+
+def validate_trials(trials: Sequence[Trial]) -> dict[str, str]:
+    groups: dict[str, str] = {}
+    queries: set[str] = set()
+    for trial in trials:
+        family, query = normalized_key(trial.family), normalized_key(trial.query)
+        if (
+            not family
+            or not query
+            or not trial.gold.strip()
+            or trial.split not in ("development", "validation", "test")
+            or groups.setdefault(family, trial.split) != trial.split
+            or query in queries
+        ):
+            raise ValueError("Contaminated or invalid evaluation data")
+        queries.add(query)
+    return groups
 
 
 @dataclass(frozen=True)
@@ -79,8 +155,6 @@ class Draft:
 
     @property
     def digest(self) -> str:
-        from dataclasses import asdict
-
         return canonical_digest(asdict(self))
 
 
@@ -99,15 +173,19 @@ def search(
     candidates = [manual, *alternatives]
     if not author or not rollback or not alternatives or len(set(candidates)) != len(candidates):
         raise ValueError("Require baseline, alternatives and rollback")
-    groups: dict[str, str] = {}
-    for t in trials:
-        if not t.family or groups.setdefault(t.family, t.split) != t.split:
-            raise ValueError("Contaminated family")
+    trials = tuple(trials)
+    groups = validate_trials(trials)
     dev = [t for t in trials if t.split == "development"]
     val = [t for t in trials if t.split == "validation"]
     test = [t for t in trials if t.split == "test"]
     pairs = len(candidates) * (len(dev) + len(val)) + 2 * len(test)
-    if not val or not test or groups.get(source.family) != "development" or pairs > budget:
+    if (
+        not val
+        or not test
+        or groups.get(normalized_key(source.family)) != "development"
+        or type(budget) is not int
+        or pairs > budget
+    ):
         raise ValueError("Invalid split or evaluation budget")
 
     def score(candidate: str, rows: Sequence[Trial]) -> int:
