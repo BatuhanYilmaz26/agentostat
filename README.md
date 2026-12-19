@@ -14,6 +14,8 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 
 The name comes from *allostasis*, achieving stability through change. This repository is a local engineering preview. The examples use synthetic data.
 
+For network use, follow the [private service guide](docs/server.md).
+
 ## Try the local walkthrough
 
 From this checkout with an existing Python environment, run the synthetic example. No services or API keys are needed.

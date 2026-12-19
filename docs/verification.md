@@ -115,3 +115,7 @@ The separate CX lab advisory remains open.
 ## Cloud probe
 
 [Setup and cost controls](cloud-sandbox.md) cover three native paths. The [probe tests](../tests/unit/test_cloud_probe.py) use CLI doubles and HTTP mock transports, including model mismatch, repeated approval, stale permits and wrong account. No provider qualification or billed consumption is established.
+
+## Authenticated replay
+
+[Identity tests](../tests/unit/test_identity.py) used a real Uvicorn loopback socket with signed synthetic access tokens. ASGI checks included revocation mid-body, unknown keys, duplicate authorization headers, expiry, scope and rate limits. Real identity federation, TLS ingress and multi-replica rollout remain unverified.

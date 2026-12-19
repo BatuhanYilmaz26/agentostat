@@ -1,0 +1,139 @@
+"""Private-network access-token verifier backed by a rotating operator policy."""
+
+import asyncio
+import base64
+import json
+import os
+import time
+from pathlib import Path
+from typing import Annotated, Literal
+
+import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from fastapi import FastAPI, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from quality_engine.schemas.replay import ScopeToken, reject_duplicate_keys
+from quality_engine.service import Principal, create_replay_app
+
+Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[!-~]+$")]
+Capability = Literal["replay", "submit", "review", "read", "erase", "export"]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class Grant(Record):
+    subject: Identifier
+    client: Identifier
+    tenant: ScopeToken
+    project: ScopeToken
+    environment: ScopeToken
+    region: ScopeToken
+    capabilities: list[Capability] = Field(min_length=1)
+
+
+class Policy(Record):
+    issuer: Annotated[str, Field(pattern=r"^https://[^\s]+$")]
+    audience: Identifier
+    expires: int
+    public_keys: dict[Identifier, str] = Field(min_length=1, max_length=16)
+    grants: list[Grant] = Field(max_length=1000)
+    revoked: list[Identifier]
+
+
+def policy(path: Path) -> Policy:
+    with path.open("rb") as f:
+        raw = f.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("Invalid policy")
+    doc = Policy.model_validate(json.loads(raw, object_pairs_hook=reject_duplicate_keys))
+    if doc.expires <= time.time() or len({(g.subject, g.client) for g in doc.grants}) != len(
+        doc.grants
+    ):
+        raise ValueError("Expired or ambiguous policy")
+    return doc
+
+
+def verify(path: Path, token: str) -> Principal:
+    doc = policy(path)
+    header, payload, _ = token.split(".")
+    for segment in (header, payload):
+        json.loads(
+            base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)),
+            object_pairs_hook=reject_duplicate_keys,
+        )
+    meta = jwt.get_unverified_header(token)
+    if (
+        set(meta) != {"alg", "kid", "typ"}
+        or meta["typ"] != "at+jwt"
+        or meta["alg"] != "RS256"
+        or not isinstance(meta["kid"], str)
+    ):
+        raise ValueError("Invalid token header")
+    key = load_pem_public_key(doc.public_keys[meta["kid"]].encode())
+    if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
+        raise ValueError("Invalid key")
+    c = jwt.decode(
+        token,
+        key,
+        algorithms=["RS256"],
+        audience=doc.audience,
+        issuer=doc.issuer,
+        options={
+            "require": ["exp", "nbf", "iat", "jti", "sub", "client_id", "scope", "aud", "iss"],
+            "strict_aud": True,
+        },
+    )
+    if (
+        any(type(c[n]) is not int for n in ("iat", "nbf", "exp"))
+        or not c["iat"] <= c["nbf"] < c["exp"] <= c["iat"] + 900
+        or not isinstance(c["scope"], str)
+        or not c["jti"]
+        or c["jti"] in doc.revoked
+    ):
+        raise ValueError("Invalid claims")
+    (grant,) = [g for g in doc.grants if (g.subject, g.client) == (c["sub"], c["client_id"])]
+    allowed = frozenset(v for v in grant.capabilities if "agentostat." + v in c["scope"].split())
+    return Principal(
+        (grant.tenant, grant.project, grant.environment),
+        grant.region,
+        allowed,
+        grant.subject,
+        grant.client,
+    )
+
+
+class Access:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        policy(path)
+
+    async def __call__(self, request: Request) -> Principal | None:
+        try:
+            (auth,) = request.headers.getlist("authorization")
+            kind, token = auth.split(" ")
+            if kind.lower() != "bearer" or len(token) > 8192 or not token.isascii():
+                return None
+            return await asyncio.to_thread(verify, self.path, token)
+        except (
+            UnsupportedAlgorithm,
+            jwt.PyJWTError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            RecursionError,
+            OverflowError,
+        ):
+            return None
+
+
+def app() -> FastAPI:
+    return create_replay_app(
+        region=os.environ["AGENTOSTAT_REGION"],
+        authenticate=Access(Path(os.environ["AGENTOSTAT_POLICY_FILE"])),
+    )

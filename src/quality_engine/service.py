@@ -1,6 +1,7 @@
 """Opt-in replay endpoint. The host supplies its trusted authentication dependency."""
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -16,6 +17,29 @@ class Principal:
     partition: tuple[str, str, str]
     region: str
     capabilities: frozenset[str]
+    subject: str = ""
+    client: str = ""
+
+
+class Quota:
+    def __init__(self, per_minute: int) -> None:
+        if per_minute < 1:
+            raise ValueError("Invalid request limit")
+        self.limit = per_minute
+        self.window = 0
+        self.counts: dict[tuple[str, str], int] = {}
+
+    def check(self, principal: Principal) -> None:
+        window = int(time.monotonic() // 60)
+        if self.window != window:
+            self.window = window
+            self.counts.clear()
+        key = principal.subject, principal.client
+        if self.counts.get(key, 0) >= self.limit or (
+            key not in self.counts and len(self.counts) >= 10000
+        ):
+            raise HTTPException(429)
+        self.counts[key] = self.counts.get(key, 0) + 1
 
 
 def create_replay_app(
@@ -23,11 +47,13 @@ def create_replay_app(
     region: str,
     authenticate: Callable[[Request], Awaitable[Principal | None]],
     concurrency: int = 4,
+    per_minute: int = 60,
 ) -> FastAPI:
     """One bounded JSONL run per call. Serve privately with host-managed TLS and quotas."""
     if not region or concurrency < 1:
         raise ValueError("Invalid service configuration")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    quota = Quota(per_minute)
     slots = asyncio.Semaphore(concurrency)
 
     @app.post("/v1/replay")
@@ -42,6 +68,7 @@ def create_replay_app(
                         raise HTTPException(401)
                     if principal.region != region or "replay" not in principal.capabilities:
                         raise HTTPException(403)
+                    quota.check(principal)
                     if request.headers.get("content-type", "").split(";")[0] != "application/json":
                         raise HTTPException(415)
                     body = bytearray()
@@ -55,6 +82,9 @@ def create_replay_app(
                 ):
                     raise HTTPException(403)
                 report = run_replay_suite([case])
+                async with asyncio.timeout(2):
+                    if await authenticate(request) != principal:
+                        raise HTTPException(403)
                 return JSONResponse(
                     report.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
                 )

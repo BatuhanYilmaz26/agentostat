@@ -1,5 +1,9 @@
 # Production boundaries and failure drills
 
+## Service entry point
+
+See [private replay service](server.md) for a runnable signed-token verifier, rotation and client grants.
+
 ## Local control demonstrations
 
 [Replay API](../src/quality_engine/service.py) accepts one JSON envelope at POST `/v1/replay`. Supply a trusted asynchronous principal resolver and fixed region at app creation. The service checks the replay capability, partition and region. Deploy behind host-owned TLS, revocation, redaction, request quotas and timeouts. Never derive authority from a caller's partition headers. A successful response contains the replay exit code and may still block release. This endpoint is distinct from the example decision sidecar.
