@@ -1,8 +1,48 @@
 # Verification ledger
 
+## 19 December 2026 · local preview
+
+Code checkpoint [9219823](https://github.com/BatuhanYilmaz26/agentostat/commit/92198231752b0be40e24d730eedb99c4a789b481). Python 3.14.0 on Windows. The earlier dated entries below are historical. The local walkthrough is ready for synthetic evaluation. Production acceptance and package distribution remain open.
+
+| Requirement | Execution and evidence | Status and boundary |
+| --- | --- | --- |
+| 1–5 · hosts | Isolated loopback Compose with cached images, PostgreSQL version filtering, LiteLLM liveness, Collector to Phoenix masking and replacement Temporal worker | Verified locally. Synthetic models, in-memory MCP and simulated outage |
+| 6.0a–d · portability | [CLI](../src/quality_engine/replay/cli.py), [OTLP tests](../tests/unit/test_import.py), Python and Node 26.15.0 producers returned the same three evidence IDs and passing receipt. Malformed imports, cross-partition reports, missing spans and conflicting redelivery blocked | Verified locally for the explicit projection. Generic GenAI spans need a host mapper |
+| 6.0e · packaging | Existing Hatchling 1.33.0 built a wheel and sdist. Both direct and rebuilt wheels contained 31 package files plus metadata. Both executed the corrected fixture outside the checkout via isolated Python with existing dependencies | Partial. Archive smoke only. Fresh installs, Python 3.12 runtime, license, namespace and registry release unverified |
+| 6.1–3 · evaluation | [Sandbox and calibration](../tests/unit/test_evaluation.py) and [retrieval](../examples/evaluate.py). Both rankers found 10/10 required documents. Citing all returned IDs matched exactly 8/15 cases for each, compared with 15/15 using the supplied gold IDs | Partial. Synthetic state oracle and fixed cases. No learned generation, Pydantic Evals runner, calibrated release limits or independent human benchmark |
+| 7.1–4 · field review | [Review tests](../tests/unit/test_review.py) exercise seeded sampling across 100 simulations, two-reviewer disagreement, missing outcomes, incident reopening and source ranges | Partial. Human labels, ingestion completeness, false merge rates and full production anchor coverage unverified |
+| 8.1–2 · durable work | [Quality jobs](../tests/integration/test_quality_jobs.py) stored one result per duplicate, rejected bad scope, changed input and budget excess. A local Temporal worker executed a job and replayed the captured history | Partial. Schedule definition only. Long-running operation, upgrade replay, schedule cancellation and rotation drills open |
+| 9.1–3 · improvement | [Draft walkthrough](../examples/draft_review.py) and [approval tests](../tests/unit/test_drafts.py) reproduce one defect and archive two failures and one fix. [Grouped scoring](../tests/unit/test_optimizer.py) uses a test double | Partial. No live GEPA, external reviewer grant, field shadow or release. Simulated rollback returns the prior ID |
+| P1–P3 · containment | [HTTP and effects tests](../tests/unit/test_host_boundary.py) and [archive tests](../tests/unit/test_archive.py) cover host-supplied identity, two local databases, concurrent dispatch, interruption after commit, digest reads, erasure and tombstones | Partial. No real IAM, customer writes, multi-region storage, backup erasure or downstream deletion |
+| P4–P6 · providers and operations | [Provider tests](../tests/unit/test_providers.py) and [gateway boundaries](../tests/unit/test_boundaries.py) inject failures, test deployment mapping, blocked region, stream closure and Unicode evidence. Audit details below | Partial. No paid calls, qualified deployment, load objective, recovery SLA or published release |
+| 9.4a–i · integrations | [Compatibility matrix](enterprise-integrations.md) and [hosted evidence check](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50476950609) | Partial. Hosted CI runs standalone fixtures only. Native cloud, live tracing, authenticated MCP, delegation, identity, enterprise search, warehouse, reviewer links, notifications and cluster deployments require separate acceptance |
+
+### Commands and observations
+
+The following checks ran from the repository root with installed dependencies. The integration flag was set only for a disposable stack with five loopback services. Use a unique project, unused ports and no provider credentials.
+
+```powershell
+uv run --offline --no-sync ruff format --check src examples tests docs/contracts
+uv run --offline --no-sync ruff check src examples tests docs/contracts
+uv run --offline --no-sync mypy src examples tests docs/contracts
+uv run --offline --no-sync mypy --python-version 3.14 src examples tests docs/contracts
+$env:AGENTOSTAT_LOCAL_STACK = "1"
+uv run --offline --no-sync python -m pytest -q
+Remove-Item Env:AGENTOSTAT_LOCAL_STACK
+uv run --offline --no-sync python docs/contracts/check_examples.py
+uv run --offline --no-sync python docs/contracts/test_examples.py
+git diff --check
+```
+
+96 tests passed with the local stack enabled. Ruff passed across 64 files and strict mypy passed on 63 source files for both targets. Eight expected fixture verdicts and 20 file-mode probes matched. One FastAPI warning about the deprecated OpenTelemetry logs import remains.
+
+At e4d2610 the parent Python process observed 3,259 of 3,702 mapped lines across the core during a separate 92-test run using sys.monitoring. This diagnostic omits child-process activity and gives no branch or final-revision coverage guarantee.
+
+The 19 December `uv pip check --offline` found 123 installed packages compatible. The frozen no-build OSV audit found no listed vulnerabilities in 36 core packages and four orjson advisories in the complete 124-package dependency graph. No fixed version was reported. See [dependency review](#dependency-review) and [FastMCP assessment](delivery.md#version-review). Keep the optional CX stack restricted to trusted synthetic fixtures. Compatibility and advisory checks cannot establish package safety.
+
 ## 12 December 2026 · offline and fresh-stack recheck
 
-The [coding-agent example](contracts/README.md) matched all eight expected verdicts, reasons and evidence lists. Two cases passed, four deliberate regressions failed and two incomplete records were inconclusive. The standalone file gate returned 0 for the corrected fixture and 1 for the mixed suite. The [file-mode test](contracts/test_examples.py) checked 20 inputs including duplicate keys, cross-scope data, conflicting IDs, future versions, invalid types, nesting and size limits. Both fixture files passed [schema](contracts/build.schema.json) validation using the installed Draft 2020-12 validator. Five malformed schema examples were rejected. These checks use synthetic fixtures. A general replay CLI remains open.
+The [coding-agent example](contracts/README.md) matched all eight expected verdicts, reasons and evidence lists. Two cases passed, four deliberate regressions failed and two incomplete records were inconclusive. The standalone file gate returned 0 for the corrected fixture and 1 for the mixed suite. The [file-mode test](contracts/test_examples.py) checked 20 inputs including duplicate keys, cross-scope data, conflicting IDs, future versions, invalid types, nesting and size limits. Both fixture files passed [schema](contracts/build.schema.json) validation using the installed Draft 2020-12 validator. Five malformed schema examples were rejected. These checks use synthetic fixtures. At this checkpoint the general CLI was still open.
 
 The retrieval comparison again found all ten required documents for both methods. Both returned candidates for all three adjacent unanswerable probes. The offline suite passed 52 tests with three opt-in integration checks skipped and one FastAPI OpenTelemetry deprecation warning. Ruff formatting and lint passed. Strict mypy passed on 31 files targeting Python 3.12 and 3.14. These target checks ran on 3.14. They do not establish a 3.12 runtime result.
 
@@ -58,4 +98,4 @@ uv tree --frozen --invert --package orjson
 
 ## Open engineering work
 
-The next target is offline replay across workloads. The [enterprise matrix](enterprise-integrations.md) assigns tests to individual adapters. The [production drills](production.md) describe the checks required before using protected data or executing real transactions.
+The next release decisions concern dependency isolation, distribution and externally qualified deployments. The [enterprise matrix](enterprise-integrations.md) assigns tests to individual adapters. The [production drills](production.md) describe the checks required before using protected data or executing real transactions.

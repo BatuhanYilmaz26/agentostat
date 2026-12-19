@@ -10,13 +10,15 @@ Start with one customer workflow. Import a failed agent run, convert it into a r
 
 | Current path | Strongest evidence in this repository | Unverified boundary |
 | --- | --- | --- |
-| Local JSONL | [Coding-agent fixture](contracts/README.md) | Trusted synthetic events only |
+| Python, TypeScript, OTLP JSON, HTTP | Local replay parity and HTTP ASGI checks with injected principal | Live framework exporters and workload identity |
+| SQLite and Temporal | Local archive, replayed history and [effect reconciliation](../examples/durable_sandbox.py) | Multi-node operation and an external sink |
+| Bedrock, Raven and GEPA | Injected clients and grouped callback tests | Live calls and optimizer behavior |
 | PydanticAI, LangGraph, Temporal, FastMCP | Local simulated failure and approval recovery | Authenticated mutation and crash after commit |
 | FastAPI, PostgreSQL and pgvector | Local query and deterministic retrieval tests | Hosted isolation, scale and semantic accuracy |
 | OTel Collector and Phoenix | Local trace and two redaction patterns | Other exporters and data classes |
 | Langfuse trace and prompt readers | Mock HTTP | Actual server version, paging, rate limits and permission boundaries |
 | LiteLLM | Local health and injected Decisions responses | Live generation, probability quality, failover and billing |
-| Direct cloud providers and all other targets below | Proposed | No live provider acceptance |
+| Remaining targets below | Proposed | No live provider acceptance |
 
 Offer **native adapters** where the product must translate provider semantics. Offer **protocol compatibility** for shared wire formats, with named implementations tested separately. Offer **deployment recipes** for infrastructure that runs existing components. Keep the distinction in the README and any marketplace listing.
 

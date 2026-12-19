@@ -83,15 +83,16 @@ Use [OpenTelemetry GenAI](https://github.com/open-telemetry/semantic-conventions
 
 ## Code boundaries
 
-| Proposed module | Contract and responsibility | Excluded dependencies or authority |
+| Module or target | Contract and responsibility | Excluded dependencies or authority |
 | --- | --- | --- |
 | `quality_engine.schemas` | Versioned domain types, JSON Schema and backward readers | Provider SDKs, network access |
 | `quality_engine.replay` | Read fixtures, validate evidence, execute pure checks, emit results | Model access and write-capable tools |
-| `quality_engine.providers` | Capability discovery, generation, structured decisions, content assessment, embeddings and reranking as distinct ports | Trust decisions about principal or ownership |
-| `quality_engine.decision_plane` | Existing FastAPI gates plus authenticated policy lookup, bounded provider requests and typed fallback | Temporal, long-running evaluation and business mutations |
+| `quality_engine.providers` | Bedrock text and assessment, Raven binary review. Separate embedding and reranking ports remain proposed | Trust decisions about principal or ownership |
+| `quality_engine.decision_plane` | FastAPI gates, optional gateway deployment allowlist, bounded provider requests and typed fallback. Authenticated policy lookup remains a host duty | Temporal, long-running evaluation and business mutations |
 | `quality_engine.telemetry` | Normalize spans and retrieve immutable artifacts | Treating trace tags as verified identity |
-| `inner_loop`, `outer_loop`, `closed_loop` | Generate sandbox cases, audit and diagnose, propose improvements | Direct deployment rights |
-| `quality_engine.workflows` | Schedule retries, checkpoints, review waits, receipts, budgets and recovery | Raw transcripts in workflow history |
+| `evaluation`, `review`, `drafts`, `optimizer` | Generate sandbox cases, audit and diagnose, propose improvements | Direct deployment rights |
+| `service`, `archive` | Host-authenticated HTTP replay and separate synthetic evidence store | External identity issuance or customer storage |
+| `examples/quality_jobs.py` | Temporal worker, schedules, bounded retries and local results | Raw transcripts in workflow history |
 | `examples/` | Host-specific wiring including LangGraph, typed model calls and MCP | Imports from examples into core |
 
 Keep the distribution name `agentostat` and existing import `quality_engine` through the prototype. Decide the public namespace before the first release. Maintain one repository and one Python distribution with extras until connectors actually require independent release cycles. HTTP and JSON Schema are the first non-Python integration surfaces. Demonstrate a TypeScript producer before committing to a second SDK.

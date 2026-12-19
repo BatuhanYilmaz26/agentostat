@@ -12,9 +12,9 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 | [Policy retrieval](examples/evaluate.py) | Compare two ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval extra |
 | [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host extras, development tools and Docker |
 
-The name comes from *allostasis*, achieving stability through change. This repository is a local engineering prototype. The examples use synthetic data.
+The name comes from *allostasis*, achieving stability through change. This repository is a local engineering preview. The examples use synthetic data.
 
-## Try the complete local walkthrough
+## Try the local walkthrough
 
 From this checkout with an existing Python environment, run the synthetic example. No services or API keys are needed.
 
