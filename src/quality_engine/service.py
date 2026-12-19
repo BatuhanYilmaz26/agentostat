@@ -1,0 +1,66 @@
+"""Opt-in replay endpoint. The host supplies its trusted authentication dependency."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from quality_engine.replay.engine import run_replay_suite
+from quality_engine.schemas.replay import MAX_LINE_BYTES, parse_replay_line
+
+
+@dataclass(frozen=True)
+class Principal:
+    partition: tuple[str, str, str]
+    region: str
+    capabilities: frozenset[str]
+
+
+def create_replay_app(
+    *,
+    region: str,
+    authenticate: Callable[[Request], Awaitable[Principal | None]],
+    concurrency: int = 4,
+) -> FastAPI:
+    """One bounded JSONL run per call. Serve privately with host-managed TLS and quotas."""
+    if not region or concurrency < 1:
+        raise ValueError("Invalid service configuration")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    slots = asyncio.Semaphore(concurrency)
+
+    @app.post("/v1/replay")
+    async def replay(request: Request) -> JSONResponse:
+        if slots.locked():
+            raise HTTPException(429)
+        async with slots:
+            try:
+                async with asyncio.timeout(5):
+                    principal = await authenticate(request)
+                    if principal is None:
+                        raise HTTPException(401)
+                    if principal.region != region or "replay" not in principal.capabilities:
+                        raise HTTPException(403)
+                    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                        raise HTTPException(415)
+                    body = bytearray()
+                    async for chunk in request.stream():
+                        if len(body) + len(chunk) > MAX_LINE_BYTES:
+                            raise HTTPException(413)
+                        body.extend(chunk)
+                case = parse_replay_line(bytes(body))
+                if case.scope.partition_key != principal.partition or any(
+                    e.content_class == "restricted" or e.evidence_refs for e in case.events
+                ):
+                    raise HTTPException(403)
+                report = run_replay_suite([case])
+                return JSONResponse(
+                    report.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+                )
+            except TimeoutError:
+                raise HTTPException(408) from None
+            except (ValueError, RecursionError):
+                raise HTTPException(422, detail="Invalid replay evidence") from None
+
+    return app
