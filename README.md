@@ -14,6 +14,18 @@ A coding agent reports a successful build. A refund workflow retries a payment. 
 
 The name comes from *allostasis*, achieving stability through change. This repository is a local engineering prototype. The examples use synthetic data.
 
+## Try the complete local walkthrough
+
+From this checkout with an existing Python environment, run the synthetic example. No services or API keys are needed.
+
+```powershell
+uv run --offline --no-sync python -m examples.draft_review
+```
+
+Open the printed folder under `artifacts`. The [example](examples/draft_review.py) detects a superseded policy citation, validates a source line, reruns the faulty lookup, and compares two retrieval strategies on three independent synthetic families. Inspect `draft.json` for the hypothesis, evidence IDs, reviewer simulation, evaluation counts and proposed change. Replay `baseline.jsonl` and `candidate.jsonl` individually to see the failure and fix. A draft grants no authority. The [approval tests](tests/unit/test_drafts.py) simulate stale and expired approval, shadow evaluation, canary and rollback selection.
+
+For durable local processing, the [Temporal example](examples/quality_jobs.py) offers bounded review, sandbox synthesis and comparison activities with per-partition input directories. The [integration test](tests/integration/test_quality_jobs.py) starts a worker, runs one job and replays its history. Scheduling is opt-in. The example uses synthetic records and a local SQLite result store.
+
 ## Try a coding-agent failure in seconds
 
 From a checkout with Python 3.12 or newer, run the [standalone evidence check](docs/contracts/README.md). It uses only the standard library.
@@ -148,7 +160,7 @@ Live inference requires provider credentials corresponding to [the routing confi
 
 The demo trusts host-supplied identity and approval data. The sandbox ledger lasts for the MCP server process. Keep the services on loopback. Content capture defaults off, and the collector masks selected patterns. No hosted model accuracy, calibration, cost or latency target has been established.
 
-The replay CLI produces JSON and JUnit reports and Markdown comparisons. Direct cloud adapters, authenticated production writes, continuous review and automated candidate search remain planned.
+The replay CLI produces JSON and JUnit reports and Markdown comparisons. Direct cloud adapters, authenticated production writes, managed continuous review and model-driven candidate search remain planned.
 
 | To explore | Start here |
 | --- | --- |

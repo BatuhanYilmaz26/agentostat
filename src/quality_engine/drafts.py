@@ -1,0 +1,174 @@
+"""Local draft-only improvement. No deployment client or production credentials."""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from quality_engine.replay import canonical_digest, run_replay_suite
+from quality_engine.review import Review
+from quality_engine.schemas.replay import ReplayEnvelope
+
+
+@dataclass(frozen=True)
+class Reproduction:
+    source_digest: str
+    replay_digest: str
+    family: str
+    diagnosis_digest: str
+    reviewer: str
+
+
+def harvest(
+    case: ReplayEnvelope,
+    observed: Review,
+    rerun: ReplayEnvelope,
+    *,
+    family: str,
+    held_out: frozenset[str],
+    reviewer: str,
+    authorized: bool,
+    diagnosis_digest: str,
+) -> Reproduction:
+    """The host supplies an independently executed synthetic case and trusted grant."""
+    if (
+        authorized is not True
+        or not reviewer
+        or not diagnosis_digest
+        or not family
+        or family in held_out
+        or observed.outcome != "fail"
+        or observed.case_id != case.case_id
+        or observed.source_digest != canonical_digest(case.model_dump(mode="json"))
+        or not case.scope.same_partition(rerun.scope)
+        or case.scope.run_id == rerun.scope.run_id
+        or case.case_id != rerun.case_id
+        or case.revisions != rerun.revisions
+        or case.payload_version != rerun.payload_version
+        or any(e.content_class != "synthetic" or e.evidence_refs for e in rerun.events)
+    ):
+        raise ValueError("Ineligible reproduction")
+    before = run_replay_suite([case])
+    after = run_replay_suite([rerun])
+    if not before.failed or before.inconclusive or before.results != after.results:
+        raise ValueError("Failure did not reproduce")
+    return Reproduction(
+        observed.source_digest, after.suite_digest, family, diagnosis_digest, reviewer
+    )
+
+
+@dataclass(frozen=True)
+class Trial:
+    family: str
+    split: Literal["development", "validation", "test"]
+    query: str
+    gold: str
+
+
+@dataclass(frozen=True)
+class Draft:
+    text: str
+    author: str
+    rollback: str
+    source: Reproduction
+    validation_correct: int
+    test_correct: int
+    test_size: int
+    evaluated_pairs: int
+    suite_digest: str
+    gate_passed: bool
+
+    @property
+    def digest(self) -> str:
+        from dataclasses import asdict
+
+        return canonical_digest(asdict(self))
+
+
+def search(
+    *,
+    source: Reproduction,
+    manual: str,
+    alternatives: Sequence[str],
+    trials: Sequence[Trial],
+    evaluate: Callable[[str, str], str],
+    budget: int,
+    author: str,
+    rollback: str,
+) -> Draft:
+    """Score each supplied candidate on the same development and validation cases."""
+    candidates = [manual, *alternatives]
+    if not author or not rollback or not alternatives or len(set(candidates)) != len(candidates):
+        raise ValueError("Require baseline, alternatives and rollback")
+    groups: dict[str, str] = {}
+    for t in trials:
+        if not t.family or groups.setdefault(t.family, t.split) != t.split:
+            raise ValueError("Contaminated family")
+    dev = [t for t in trials if t.split == "development"]
+    val = [t for t in trials if t.split == "validation"]
+    test = [t for t in trials if t.split == "test"]
+    pairs = len(candidates) * (len(dev) + len(val)) + 2 * len(test)
+    if not val or not test or groups.get(source.family) != "development" or pairs > budget:
+        raise ValueError("Invalid split or evaluation budget")
+
+    def score(candidate: str, rows: Sequence[Trial]) -> int:
+        return sum(evaluate(candidate, t.query) == t.gold for t in rows)
+
+    # Lock on validation. A tie favors the manual candidate.
+    scores = [(score(c, dev), score(c, val)) for c in candidates]
+    winner = max(range(len(candidates)), key=lambda i: (scores[i][1], scores[i][0]))
+    frozen = candidates[winner]
+    final = score(frozen, test)
+    baseline = score(manual, test)
+    return Draft(
+        frozen,
+        author,
+        rollback,
+        source,
+        scores[winner][1],
+        final,
+        len(test),
+        pairs,
+        canonical_digest([[t.family, t.split, t.query, t.gold] for t in trials]),
+        winner != 0
+        and scores[winner][0] == len(dev)
+        and scores[winner][1] == len(val)
+        and final == len(test)
+        and final >= baseline,
+    )
+
+
+@dataclass(frozen=True)
+class Approval:
+    digest: str
+    reviewer: str
+    expires: int
+
+
+@dataclass(frozen=True)
+class Simulation:
+    """Pure state transitions only. The caller authenticates all approval evidence."""
+
+    draft: Draft
+    stage: Literal["draft", "shadow", "canary"] = "draft"
+
+    def advance(
+        self, approval: Approval, now: int, *, healthy: bool, exposure: int, minimum: int
+    ) -> "Simulation":
+        if (
+            not self.draft.gate_passed
+            or not approval.reviewer
+            or approval.reviewer == self.draft.author
+            or approval.digest != self.draft.digest
+            or approval.expires <= now
+            or not healthy
+            or minimum < 1
+            or exposure < minimum
+            or self.stage not in {"draft", "shadow"}
+        ):
+            raise ValueError("Promotion blocked")
+        return Simulation(self.draft, "shadow" if self.stage == "draft" else "canary")
+
+    def rollback(self) -> str:
+        if self.stage not in {"shadow", "canary"}:
+            raise ValueError("No rollout")
+        return self.draft.rollback
