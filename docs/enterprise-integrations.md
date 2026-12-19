@@ -1,6 +1,8 @@
 # Enterprise integrations · step 9.4
 
-**Proposed targets, 12 December 2026.** [Current evidence](verification.md) · [Architecture](architecture.md) · [Operational prerequisites](production.md)
+[Delivery plan and framework qualification](delivery.md)
+
+**Proposed targets, 19 December 2026.** [Current evidence](verification.md) · [Architecture](architecture.md) · [Operational prerequisites](production.md)
 
 Start with one customer workflow. Import a failed agent run, convert it into a regression case, run a candidate against the same rule, and attach the comparison to a pull request. Test the same cases across hosts. A list of products tells us where to investigate compatibility. It says nothing about market share, certification or tested coverage.
 

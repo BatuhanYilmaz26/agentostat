@@ -1,6 +1,8 @@
 # Agentostat architecture
 
-**Design proposal · 12 December 2026** · [What runs today](verification.md) · [Enterprise adapters](enterprise-integrations.md)
+[Delivery plan and framework qualification](delivery.md)
+
+**Architecture · 19 December 2026** · [What runs today](verification.md) · [Enterprise adapters](enterprise-integrations.md)
 
 A document extraction agent sends an invoice to the wrong queue. A developer agent reports success despite a failed build. A refund workflow loses the amount the user approved. Each incident starts with the same questions. What outcome did the application promise? What did it actually do? Which revision changed that behavior?
 

@@ -1,5 +1,7 @@
 # Agentostat
 
+[Delivery plan and framework qualification](docs/delivery.md)
+
 **Check what an AI agent actually did, from build results to tool calls and retrieved evidence.**
 
 A coding agent reports a successful build. A refund workflow retries a payment. A policy assistant cites a document that says nothing about the question. Agentostat checks these outcomes against runner receipts, tool state and retrieved evidence.
@@ -20,7 +22,7 @@ From a checkout with Python 3.12 or newer, run the [standalone evidence check](d
 python docs/contracts/check_examples.py
 ```
 
-The agent claims success after its build failed. The checker points to the failed receipt and the claim. It also catches a pass on the wrong revision and marks a truncated run inconclusive. The self-test succeeds when all eight expected outcomes match, including the deliberate failures. This is a runnable design example for the planned replay CLI.
+The agent claims success after its build failed. The checker points to the failed receipt and the claim. It also catches a pass on the wrong revision and marks a truncated run inconclusive. The self-test succeeds when all eight expected outcomes match, including the deliberate failures. This is a runnable design example for the replay CLI.
 
 ## Compare two retrieval methods
 
@@ -118,7 +120,7 @@ Live inference requires provider credentials corresponding to [the routing confi
 
 The demo trusts host-supplied identity and approval data. The sandbox ledger lasts for the MCP server process. Keep the services on loopback. Content capture defaults off, and the collector masks selected patterns. No hosted model accuracy, calibration, cost or latency target has been established.
 
-The next milestone is a portable replay CLI with evidence-linked CI reports. Direct cloud adapters, authenticated production writes, continuous review and automated candidate search remain planned.
+The replay CLI produces JSON and JUnit reports and Markdown comparisons. Direct cloud adapters, authenticated production writes, continuous review and automated candidate search remain planned.
 
 | To explore | Start here |
 | --- | --- |
