@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from fastapi import FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from quality_engine.metrics import observe
 from quality_engine.schemas.replay import ScopeToken, reject_duplicate_keys
 from quality_engine.service import Principal, create_replay_app
 
@@ -152,6 +153,9 @@ class Access:
 
 
 def health(server: FastAPI, access: Access, region: str, *, database: bool = False) -> None:
+    if credential := os.getenv("AGENTOSTAT_METRICS_TOKEN_FILE"):
+        observe(server, Path(credential))
+
     def valid() -> bool:
         doc = policy(access.path)
         for pem in doc.public_keys.values():

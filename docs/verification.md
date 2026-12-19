@@ -205,3 +205,7 @@ The [standard-library check](../tests/check_distribution.py) inspected artifact 
 ## Pre-erasure restore
 
 The [restore drill](../tests/integration/test_review_server.py) now restores both a pre-deletion and a post-deletion dump into separate disposable databases. On the older copy the [recovery procedure](server.md#restore-an-older-backup-without-resurrecting-erased-reviews) checked the reporting journal, detected one outstanding deletion, left the row intact during preview, erased it on apply and reported zero on replay. A different target name or wrong checkpoint was rejected. Coverage is one synthetic partition with an erasure-only gap, independent of any cloud provider.
+
+## Service monitoring
+
+[ASGI tests](../tests/unit/test_metrics.py) exercise disabled scraping, rotation, invalid credentials, bounded labels, failed checks inside successful responses, saturation and cancellation. The [dashboard](../configs/agentostat-dashboard.json) queries were checked against exported metric names. A real Prometheus scrape and Grafana rendering have not been verified.

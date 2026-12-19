@@ -87,6 +87,11 @@ def create_replay_app(
                 async with asyncio.timeout(2):
                     if await authenticate(request) != principal:
                         raise HTTPException(403)
+                request.state.check_counts = {
+                    "pass": report.passed,
+                    "fail": report.failed,
+                    "inconclusive": report.inconclusive,
+                }
                 return JSONResponse(
                     report.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
                 )

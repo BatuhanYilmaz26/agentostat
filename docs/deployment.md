@@ -32,3 +32,21 @@ kubectl apply --dry-run=server -f artifacts/review.json
 After dry-run acceptance and change approval, deploy one service at a time through the release controller. Watch [Deployment rollout](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) and pod events. Require two ready replicas and intentional denials for bad region, wrong subject, expired tokens and cross-tenant access. Exercise a synthetic replay, duplicate review, erasure and export reconciliation. Verify denied egress and logs without request bodies. Burst-test the gateway quota across replicas. CPU autoscaling is bounded to two through four replicas, with one additional rollout pod possible. Reserve at least 20 database connections for the default four-slot review pool during rollout, plus separate operational headroom.
 
 Pause on regression. Restore the previous reviewed image and compatible policy through the controller, wait for readiness and repeat the same probes. Keep schema changes backward compatible through the rollback window. Rolling a Deployment back does not revert Secret values, database changes or external writes. Reapply deletions from the independent journal before a restored database serves reads. Record revision, operator, timestamps, failure rates, recovery time and outstanding reconciliation. Remove temporary grants after the drill.
+
+## Observe the services
+
+Set AGENTOSTAT_METRICS_TOKEN_FILE to a read-only secret file to enable GET /metrics. Use a distinct random bearer credential of 32–256 URL-safe alphanumeric, dash or underscore characters. Replace the file atomically and reload the scraper credential during rotation. The endpoint is absent by default. Keep it on a separate private TLS scrape route, deny external forwarding and allowlist only the authorized scraper. The reference NetworkPolicy only allows the private gateway. Grant an additional scraper path deliberately if required.
+
+Configure [Prometheus text scraping](https://prometheus.io/docs/instrumenting/exposition_formats/) with authorization type Bearer and credentials_file, a separate per-pod target for each process, and job names agentostat-replay and agentostat-review. Keep one server process per container. Set region and deployment labels at discovery. Do not include an identity, query, URL or payload in labels. Import the [Grafana dashboard](../configs/agentostat-dashboard.json) using the [dashboard importer](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/). Choose your Prometheus data source. No external dashboard service is required for application operation.
+
+The request histogram measures ASGI time including streamed request reads for /v1/ paths. It excludes health and scrape traffic and cannot observe work rejected by the ingress or Uvicorn before ASGI. Track those layers separately. Counters reset on process restart. A successful HTTP exchange can contain a failed replay check. Follow both panels.
+
+| Signal | Operator response |
+| --- | --- |
+| Missing scrape or readiness failure | Check target discovery, private ACL, file mounts, current grant expiry and database policies before returning pods to traffic |
+| Rising limited responses | Compare gateway limits and per-replica in-flight work. Reduce replay fan-out before scaling DB pools |
+| Timeouts or high p95 | Check regional dependencies, DB pool saturation and input sizes. Preserve a blocked decision on unavailable evidence |
+| Repeated denies after rotation | Verify issuer, audience, deployment time and revocation propagation. Never log the token |
+| Rising inconclusive checks | Reconcile source counts and sequence positions before interpreting regressions |
+
+Define thresholds from the deployment's own measured baseline and error budget. The dashboard aggregates short windows via [rates and histogram quantiles](https://prometheus.io/docs/prometheus/latest/querying/functions/).
