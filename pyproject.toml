@@ -30,6 +30,7 @@ server = ["asyncpg==0.32.0", "pyjwt[crypto]==2.15.1", "cryptography==51.0.1"]
 
 # Checkout-only dependencies never become installable wheel extras.
 [dependency-groups]
+evaluation-lab = ["pydantic-evals==2.80.0"]
 checks = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",

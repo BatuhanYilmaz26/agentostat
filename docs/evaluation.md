@@ -1,5 +1,16 @@
 # Evaluation protocol
 
+## Causal span gate
+
+Run the [Pydantic Evals runner](../examples/span_evaluation.py) in a fresh process with the locked evaluation-lab group. The first command must exit 0. The second injects four regressions and must exit 1.
+
+```powershell
+uv run --offline --no-sync python -m examples.span_evaluation
+uv run --offline --no-sync python -m examples.span_evaluation --regressions
+```
+
+The [span evaluator](https://pydantic.dev/docs/ai/evals/evaluators/span-based/) uses an in-memory OpenTelemetry provider. It checks trace and parent IDs, ordering, intent binding, decision and step numbers independently of the synthetic account balance and receipt count. A missing, late or mismatched authorization can have the correct final balance. The duplicate effect has ordered spans but the wrong final state. No model or external exporter is required. Run only on synthetic cases.
+
 ## Executable scope
 
 Run [the offline walkthrough](../examples/draft_review.py) for a deterministic comparison. The [grouped optimizer adapter](../src/quality_engine/optimizer.py) accepts an injected [optimize_anything implementation](https://github.com/gepa-ai/gepa/blob/54f5a0c55c8a801147888d5022199da81b9a5632/src/gepa/optimize_anything.py) and explicit host configuration. It limits scored pairs, withholds validation and test rows, and returns a candidate for separate evaluation. The host must enforce time, reflection and monetary budgets and restrict data rights before supplying an optimizer. [Tests](../tests/unit/test_optimizer.py) exercise the callback with a double. No GEPA installation or remote optimization is required for the local walkthrough.

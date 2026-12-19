@@ -167,3 +167,9 @@ The local PostgreSQL integration test delivered a signed-in export to an indepen
 ## Release receipts
 
 [Integration checks](../tests/integration/test_review_server.py) exercise a scoped append-only PostgreSQL ledger with synthetic identities, concurrent advancement, digest replacement, token revocation, stale stage, insufficient exposure and rollback. Shadow and canary are recorded stages only. Actual traffic and measurements belong to the host.
+
+## Pydantic Evals · 19 December 2026
+
+The [runner](evaluation.md#causal-span-gate) executed two controls and four counterexamples with actual in-memory spans. All six expected pairs of causal and outcome judgments matched. The process tests distinguish deliberate blocking from runtime failure.
+
+Selected [pydantic-evals 2.80.0](https://pypi.org/project/pydantic-evals/2.80.0/) to match the existing pydantic-ai-slim. Reviewed [release fixes](https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0), [maintainer advisories](https://github.com/pydantic/pydantic-ai/security/advisories), [registry provenance](https://pypi.org/integrity/pydantic-evals/2.80.0/pydantic_evals-2.80.0-py3-none-any.whl/provenance), exact OSV query and recent PyPI incident searches. No relevant compromise or applicable advisory was identified in the checked sources. Publisher metadata referenced pydantic/pydantic-ai. Wheel SHA256 `d6824a2dcefb114d715bea400d86d5d286d1a4203b9274cc85692dba4a4224d2` matched the lock and registry. Installed that wheel with required hash, no builds or transitive changes. The evaluation graph audit returned no listed issues across 50 packages. Advisory and registry evidence has limits.

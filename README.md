@@ -58,6 +58,8 @@ The [OTLP JSON importer](src/quality_engine/replay/otel_importer.py) accepts one
 
 Use only synthetic or pre-redacted opaque identifiers. Other span attributes are discarded. The importer cannot detect personal data encoded in IDs or derive business facts from arbitrary GenAI spans. It never fetches references. Inspect the [portable schema](src/quality_engine/schemas/replay.py) for limits and [Node example](examples/producer.ts) for direct JSONL.
 
+See [causal evaluation](docs/evaluation.md#causal-span-gate) for the in-memory trace gate.
+
 ## Sample a review queue
 
 ```powershell
@@ -117,7 +119,7 @@ flowchart LR
 The following full-suite setup includes both example hosts. The tests inject deterministic model outputs and HTTP failures. They exercise FastAPI, PydanticAI, LangGraph, MCP and OpenTelemetry without paid inference.
 
 ```powershell
-uv sync --locked --group checks --group rag-lab --group cx-lab --extra server
+uv sync --locked --group checks --group evaluation-lab --group rag-lab --group cx-lab --extra server
 uv run --no-sync ruff format --check src examples tests docs/contracts
 uv run --no-sync ruff check src examples tests docs/contracts
 uv run --no-sync mypy src examples tests docs/contracts
