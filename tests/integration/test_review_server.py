@@ -210,9 +210,27 @@ async def exercise(tmp_path: Path, dsn: str) -> bytes | None:
         for _ in range(2):
             assert (await c.post("review", json=vote, headers=auth("alice"))).json() == a.json()
         assert (await c.post("read", json=ref)).json()["outcome"] == "pending"
+        from quality_engine.identity import verify
+        from quality_engine.notifications import Notifications
+
+        inbox = Projection(
+            tmp_path / "notify.db",
+            boundary(Principal(("demo", "local", "test"), "local", frozenset())),
+        )
+        inbox.apply((await c.post("export", json={"after": 0})).content)
+        queue = Notifications(inbox)
+        notice = queue.claim()
+        assert notice
+        reviewer = verify(path, auth("bob")["authorization"].split()[1])
+        assert queue.resolve(reviewer, notice.key) == a.json()["item"]
+        queue.acknowledge(notice)
+        assert queue.claim() is None
         marks["intent"]["passed"] = False
         assert (await c.post("review", json=vote, headers=auth("alice"))).status_code == 409
         assert (await c.post("review", json=vote, headers=auth("bob"))).json() == a.json()
+        inbox.apply((await c.post("export", json={"after": inbox.summary()["after"]})).content)
+        with pytest.raises(LookupError):
+            queue.resolve(reviewer, notice.key)
         result = (await c.post("read", json=ref)).json()
         assert result["checks"]["intent"] == "disputed" and result["outcome"] == "unknown"
         cursor = {"after": 0}

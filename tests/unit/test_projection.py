@@ -60,4 +60,104 @@ def test_paginated_delivery(tmp_path: Path) -> None:
         data = dict(after=start, boundary=SCOPE, head=101, changes=events)
         payload = json.dumps(dict(data, digest=canonical_digest(data))).encode()
         assert sink.apply(payload) == start + length
+        if start == 0:
+            from quality_engine.notifications import Notifications
+
+            with pytest.raises(ValueError, match="stale"):
+                sink.apply(page(100, 100))
+            with pytest.raises(ValueError, match="entire"):
+                Notifications(sink).claim()
     assert sink.summary() == dict(after=101, pending=101, reviewed=0, erased=0)
+
+
+def test_private_notifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import quality_engine.notifications as module
+    import quality_engine.projection as feeds
+    from quality_engine.notifications import Notifications
+    from quality_engine.service import Principal
+
+    now = 10
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(feeds, "time", clock)
+    feed = Projection(tmp_path / "events.sqlite3", SCOPE)
+    queue = Notifications(feed)
+    with pytest.raises(ValueError):
+        queue.claim()
+    start = page(0, 1, (1, "submit"))
+    feed.apply(start)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claims = list(pool.map(lambda _: queue.claim(), range(4)))
+    (first,) = [n for n in claims if n is not None]
+    msg = first.message()
+    assert msg == {
+        "event": "review_requested",
+        "path": "/reviews#" + first.key,
+        "idempotency_key": first.key,
+    }
+    assert all(v not in json.dumps(msg) for v in (ITEM, SCOPE, first.lease))
+    reviewer = Principal(
+        ("demo", "local", "test"), "local", frozenset({"review"}), subject="human", token_expiry=200
+    )
+    assert queue.resolve(reviewer, first.key) == ITEM
+    for invalid in [
+        replace(reviewer, region="other"),
+        replace(reviewer, token_expiry=10),
+        replace(reviewer, capabilities=frozenset({"read"})),
+        replace(reviewer, partition=("other", "local", "test")),
+    ]:
+        with pytest.raises(PermissionError):
+            queue.resolve(invalid, first.key)
+    now = 40
+    second = Notifications(feed).claim()
+    assert second and second.message() == msg and second.lease != first.lease
+    with pytest.raises(ValueError):
+        queue.acknowledge(first)
+    queue.acknowledge(second)
+    queue.acknowledge(second)
+    feed.apply(start)
+    assert queue.claim() is None
+    now = 70
+    with pytest.raises(ValueError):
+        queue.resolve(reviewer, first.key)
+    feed.apply(page(1, 3, (2, "review"), (3, "review")))
+    with pytest.raises(LookupError):
+        queue.resolve(reviewer, first.key)
+    assert queue.claim() is None
+
+
+def test_notification_exhaustion_and_erasure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import quality_engine.notifications as module
+    import quality_engine.projection as feeds
+    from quality_engine.notifications import Notifications
+    from quality_engine.service import Principal
+
+    now = 0
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(feeds, "time", clock)
+    feed = Projection(tmp_path / "events.sqlite3", SCOPE)
+    queue = Notifications(feed)
+    feed.apply(page(0, 1, (1, "submit")))
+    for _ in range(3):
+        notice = queue.claim()
+        assert notice
+        now += 30
+        feed.apply(page(1, 1))
+    assert notice is not None
+    assert queue.claim() is None and queue.exhausted() == 1
+    feed.apply(page(1, 2, (2, "erase")))
+    assert queue.claim() is None and queue.exhausted() == 0
+    reviewer = Principal(
+        ("demo", "local", "test"), "local", frozenset({"review"}), subject="human", token_expiry=200
+    )
+    with pytest.raises(LookupError):
+        queue.resolve(reviewer, notice.key)

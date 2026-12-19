@@ -19,6 +19,7 @@ Start with one customer workflow. Import a failed agent run, convert it into a r
 | OTel Collector and Phoenix | Local trace and two redaction patterns | Other exporters and data classes |
 | Langfuse trace and prompt readers | Mock HTTP | Actual server version, paging, rate limits and permission boundaries |
 | LiteLLM | Local health and injected Decisions responses | Live generation, probability quality, failover and billing |
+| Review delivery | [Local queue](server.md#private-review-notifications), leased retries and signed reviewer lookup | Host UI, real destination and receiver deduplication |
 | Kubernetes | [Manifest rendering](deployment.md), health probes and offline assertions | Admission, private networking, rollout and rollback in an actual cluster |
 | Remaining targets below | Proposed | No live provider acceptance |
 

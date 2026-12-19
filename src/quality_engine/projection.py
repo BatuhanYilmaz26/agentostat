@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,8 @@ class Projection:
         db = sqlite3.connect(self.path)
         try:
             db.executescript("""
+            CREATE TABLE IF NOT EXISTS watermark(
+              scope TEXT PRIMARY KEY,head INTEGER,updated INTEGER);
             CREATE TABLE IF NOT EXISTS journal(
               scope TEXT,position INTEGER,item TEXT,action TEXT,fingerprint TEXT,
               PRIMARY KEY(scope,position));
@@ -90,7 +93,14 @@ class Projection:
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             current = self._current(db)
-            if page.after > current or page.head < current:
+            watermark = db.execute(
+                "SELECT head FROM watermark WHERE scope=?", (self.boundary,)
+            ).fetchone()
+            if (
+                page.after > current
+                or page.head < current
+                or (watermark and page.head < watermark[0])
+            ):
                 raise ValueError("Gap or stale source")
             previous = page.after
             for event in page.changes:
@@ -132,6 +142,12 @@ class Projection:
                 )
             if len(page.changes) < 100 and previous != page.head:
                 raise ValueError("Incomplete change page")
+            if page.after == current:
+                db.execute(
+                    "INSERT INTO watermark VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET "
+                    "head=excluded.head,updated=excluded.updated",
+                    (self.boundary, page.head, int(time.time())),
+                )
             return self._current(db)
 
     def pull(self, client: httpx.Client, token: str) -> dict[str, int]:
