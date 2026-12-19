@@ -28,6 +28,15 @@ def locked() -> dict[str, dict[str, Any]]:
 def main() -> None:
     graph = locked()
     project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    notice = Path("LICENSE").read_text(encoding="utf-8")
+    if (
+        project["project"].get("license") != "MIT"
+        or project["project"].get("license-files") != ["LICENSE"]
+        or not notice.startswith("MIT License\n")
+        or "Permission is hereby granted" not in notice
+        or "WITHOUT WARRANTY OF ANY KIND" not in notice
+    ):
+        raise ValueError("Missing MIT declaration or notice")
     if set(project["project"]["optional-dependencies"]) != {"server"}:
         raise ValueError("Review public extras before distribution")
     seen = set()

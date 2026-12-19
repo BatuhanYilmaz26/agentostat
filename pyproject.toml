@@ -6,6 +6,8 @@ build-backend = "hatchling.build"
 [project]
 name = "agentostat"
 version = "0.1.0"
+license = "MIT"
+license-files = ["LICENSE"]
 description = "Evidence replay, regression gates and scoped quality review for AI applications."
 requires-python = ">=3.12"
 
@@ -54,7 +56,7 @@ rag-lab = [
 agentostat = "quality_engine.replay.cli:entrypoint"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/quality_engine/**/*.py", "/src/quality_engine/py.typed", "/pyproject.toml", "/README.md"]
+include = ["/src/quality_engine/**/*.py", "/src/quality_engine/py.typed", "/pyproject.toml", "/README.md", "/LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 # src-layout prevents tests from accidentally importing un-packaged local folders.

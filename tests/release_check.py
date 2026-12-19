@@ -17,6 +17,16 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def verify_metadata(raw: bytes) -> None:
+    attrs = BytesParser().parsebytes(raw)
+    if attrs.get_all("Provides-Extra") != ["server"]:
+        raise ValueError("Unexpected distribution extras")
+    if attrs.get_all("License-Expression") != ["MIT"] or attrs.get_all("License-File") != [
+        "LICENSE"
+    ]:
+        raise ValueError("Invalid license metadata")
+
+
 def verify(target: Path) -> None:
     from hatchling.build import build_sdist, build_wheel  # type: ignore[import-not-found]
 
@@ -36,7 +46,8 @@ def verify(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=False)
     wheel = target / build_wheel(str(target))
     source = target / build_sdist(str(target))
-    license_files = {p.name for p in root.glob("LICENSE*") if p.is_file()}
+    license_files = {"LICENSE"}
+    notice = (root / "LICENSE").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
         with tarfile.open(source) as tar:
@@ -50,6 +61,10 @@ def verify(target: Path) -> None:
             ):
                 raise ValueError("Unexpected source archive contents")
             tar.extractall(work, filter="data")
+            extracted = next(tmp.iterdir())
+            if (extracted / "LICENSE").read_text(encoding="utf-8") != notice:
+                raise ValueError("Source license mismatch")
+            verify_metadata((extracted / "PKG-INFO").read_bytes())
         try:
             os.chdir(next(tmp.iterdir()))
             rebuilt = tmp / build_wheel(work)
@@ -65,9 +80,9 @@ def verify(target: Path) -> None:
             expected.update(prefix + "licenses/" + f for f in license_files)
             if set(z.namelist()) != expected or len(z.namelist()) != len(expected):
                 raise ValueError("Unexpected wheel contents")
-            attrs = BytesParser().parsebytes(z.read(prefix + "METADATA"))
-            if attrs.get_all("Provides-Extra") != ["server"]:
-                raise ValueError("Unexpected distribution extras")
+            verify_metadata(z.read(prefix + "METADATA"))
+            if z.read(prefix + "licenses/LICENSE").decode().replace("\r\n", "\n") != notice:
+                raise ValueError("Wheel license mismatch")
             if b"quality_engine.replay.cli:entrypoint" not in z.read(prefix + "entry_points.txt"):
                 raise ValueError("Missing console script")
         for path in [wheel, rebuilt]:

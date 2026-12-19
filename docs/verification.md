@@ -6,7 +6,7 @@ The [one-command test](../examples/acceptance.py) writes synthetic evidence, bas
 
 | Area | Verified scope | Outstanding acceptance |
 | --- | --- | --- |
-| 6.0e, P6 | Clean [65423c8](https://github.com/BatuhanYilmaz26/agentostat/commit/65423c84096085b111d4a4941e3f7e1099dea2a6) archive and rebuilt wheel matched. Server imports and console entry points passed. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50505584719) runs file, deployment, syntax and dependency checks | Full installed runtime matrix, clean release environment, license, registry access, signing and publication. Keep the affected CX group isolated |
+| 6.0e, P6 | Clean [65423c8](https://github.com/BatuhanYilmaz26/agentostat/commit/65423c84096085b111d4a4941e3f7e1099dea2a6) archive and rebuilt wheel matched. Server imports and console entry points passed. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50505584719) runs file, deployment, syntax and dependency checks | Full installed runtime matrix, clean release environment, registry access, signing and publication. Keep the affected CX group isolated |
 | 6.1–3, 7.1–4 | Synthetic causal spans, balance oracle, sampling, blinded votes, disagreement and missing evidence | Independent data, calibrated limits, measurement of false merges and actual reviewer operations |
 | 8.2, 9.1–3 | Scheduled triggers and replay, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, upgrade history, model reflection, authentic reviewer decisions and measured canary/rollback |
 | P1–P5 | Signed tokens, forced row security, recovery, change feed, bounded service and one-shot probes | External issuer, production host and effect reconciliation, pre-erasure backup recovery, retention, regional objectives and provider verification |
@@ -193,6 +193,10 @@ Selected [pydantic-evals 2.80.0](https://pypi.org/project/pydantic-evals/2.80.0/
 [Benchmark](evaluation.md#reproduce-the-search-comparison) on seven synthetic families. Simple search tied GEPA on the three held-out cases at 3/3 each. Manual newest-revision selection scored 1/3. Simple search won by the predefined tie order. A changed held-out label blocked the draft. This tests the real engine with a deterministic proposer and gives no estimate of learned reflection quality.
 
 Reviewed [GEPA 0.1.4 metadata](https://pypi.org/project/gepa/0.1.4/), [immutable release](https://github.com/gepa-ai/gepa/releases/tag/v0.1.4), [maintainer advisory feed](https://api.github.com/repos/gepa-ai/gepa/security-advisories), exact-version OSV query and recent PyPI incident reports. No relevant compromise or applicable advisory was identified in the checked sources. PyPI offered no provenance attestation. The release author matched the registry owner. Before execution, all 92 package files in the wheel matched blob hashes from the [release source tree](https://github.com/gepa-ai/gepa/tree/8b0ce6cd99a234f6b74daf37558a2ac0ce18f975). Five distribution metadata entries were outside that comparison. SHA256 `12b971039599625c156d2231f6d72a29c31a22e9c237689459b5f1a3c353f532` matched PyPI and the lock. Only the pinned wheel was installed offline. No full extras or other dependency changes. The 51-package evaluation audit reported no listed issues.
+
+## Licensing
+
+The [MIT notice](../LICENSE) covers Agentostat. The [distribution check](../tests/check_distribution.py) checks the source declaration. The [archive test](../tests/release_check.py) also requires both built formats to contain that notice and the MIT SPDX expression in their package metadata. Third-party dependencies and model terms require separate review.
 
 ## Distribution boundary and support floor
 
