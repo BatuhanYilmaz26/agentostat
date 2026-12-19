@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 
 from examples.rag_service_pydantic_ai import InMemoryHybridRetriever
+from quality_engine.evaluation import EvidenceCase, Goal
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,18 @@ async def evaluate() -> dict[str, dict[str, object]]:
         rows = []
         hits = required = empty = 0
         adjacent = []
+        diagnostics = []
         for case in CASES:
             docs = await search.search(case.question, top_k=2)
             ids = [chunk.citation_id for chunk, _ in docs]
+            label = EvidenceCase(
+                case.stratum,
+                "development",
+                frozenset(case.required),
+                frozenset({"pol-refund@v1"}) if case.stratum == "version" else frozenset(),
+            )
+            # A deliberately naive citation baseline exposes plausible false positives.
+            diagnostics.append(label.compare(ids, lambda context: context))
             if case.stratum == "adjacent":
                 adjacent.append({"question": case.question, "retrieved": ids})
                 continue
@@ -69,6 +79,9 @@ async def evaluate() -> dict[str, dict[str, object]]:
                 }
             )
         results[mode] = {
+            "cite_all_cases": len(diagnostics),
+            "cite_all_correct": sum(row["answer"] for row in diagnostics),
+            "cite_all_gold_correct": sum(row["gold_answer"] for row in diagnostics),
             "recall_at_2": hits / required,
             "evidence_hits": hits,
             "required_documents": required,
@@ -83,4 +96,9 @@ async def evaluate() -> dict[str, dict[str, object]]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(evaluate()), indent=2))
+    print(
+        json.dumps(
+            {**asyncio.run(evaluate()), "ledger": Goal("demo", 5000, 2000, 1).synthesize()},
+            indent=2,
+        )
+    )
