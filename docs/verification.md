@@ -151,3 +151,7 @@ Remove-Item Env:AGENTOSTAT_RESTORE_PROJECT
 Remove-Item Env:AGENTOSTAT_LOCAL_STACK
 uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
 ```
+
+## Temporal schedule lifecycle
+
+[Schedule tests](../tests/integration/test_quality_jobs.py) on Temporal Python 1.38.0 use disposable schedules, explicit triggers, workflow replay for review, candidate and synthesis jobs, cancellation before a replacement worker starts, expiry rejection and schedule cleanup. [Operating guide](schedules.md). Cross-version replay, long-running cadence, in-flight cancellation and hosted mTLS still require drills.

@@ -26,7 +26,7 @@ uv run --offline --no-sync python -m examples.draft_review
 
 Open the printed folder under `artifacts`. The [example](examples/draft_review.py) detects a superseded policy citation, validates a source line, reruns the faulty lookup, and compares two retrieval strategies on three independent synthetic families. Inspect `draft.json` for the hypothesis, evidence IDs, reviewer simulation, evaluation counts and proposed change. Replay `baseline.jsonl` and `candidate.jsonl` individually to see the failure and fix. The [SQLite archive](src/quality_engine/archive.py) reconciles three synthetic runs (original failure, reproduction and corrected lookup). A draft grants no authority. The [approval tests](tests/unit/test_drafts.py) simulate stale and expired approval, shadow evaluation, canary and rollback selection.
 
-For durable local processing, the [Temporal example](examples/quality_jobs.py) offers bounded review, sandbox synthesis and comparison activities with per-partition input directories. The [integration test](tests/integration/test_quality_jobs.py) starts a worker, runs one job and replays its history. Scheduling is opt-in. The example uses synthetic records and a local SQLite result store.
+For durable local processing, the [Temporal example](examples/quality_jobs.py) offers bounded review, sandbox synthesis and comparison activities with per-partition input directories. The [integration test](tests/integration/test_quality_jobs.py) starts a worker, runs one job and replays its history. [Scheduling](docs/schedules.md) is opt-in. The example uses synthetic records and a local SQLite result store.
 
 ## Try a coding-agent failure in seconds
 

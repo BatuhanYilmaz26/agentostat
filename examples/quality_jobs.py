@@ -4,8 +4,9 @@ import asyncio
 import hashlib
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -13,9 +14,14 @@ from temporalio import activity, workflow
 from temporalio.client import (
     Client,
     Schedule,
+    ScheduleActionExecutionStartWorkflow,
     ScheduleActionStartWorkflow,
+    ScheduleHandle,
     ScheduleIntervalSpec,
+    ScheduleOverlapPolicy,
+    SchedulePolicy,
     ScheduleSpec,
+    ScheduleState,
 )
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
@@ -40,6 +46,31 @@ class Job:
     balance: int = 5000
     amount: int = 2000
     revision: int = 1
+    expires: int | None = None
+
+    def check(self) -> None:
+        if (
+            self.mode not in ("review", "candidate", "synthesis")
+            or type(self.source) is not str
+            or type(self.candidate) is not str
+            or not re.fullmatch("[0-9a-f]{64}", self.source)
+            or (self.mode == "candidate" and not re.fullmatch("[0-9a-f]{64}", self.candidate))
+            or (self.mode != "candidate" and self.candidate)
+            or type(self.seed) is not int
+            or type(self.floor) not in (int, float)
+            or not 0 < self.floor <= 1
+            or any(
+                type(v) is not int or v < 0 or v > 10**12
+                for v in (self.balance, self.amount, self.revision)
+            )
+        ):
+            raise ValueError("Invalid job parameters")
+        if self.expires is not None and (
+            type(self.expires) is not int or time.time() >= self.expires
+        ):
+            raise ValueError("Expired job")
+        if type(self.budget) is not int or not 1 <= self.budget <= 1024:
+            raise ValueError("Invalid budget")
 
 
 @workflow.defn(name="agentostat.quality.v1")
@@ -58,7 +89,10 @@ class QualityWorkflow:
 class LocalActivities:
     """One trusted directory and queue per partition. Synthetic evidence only."""
 
-    def __init__(self, root: Path, partition: tuple[str, str, str]):
+    def __init__(
+        self, root: Path, partition: tuple[str, str, str], *, require_expiry: bool = False
+    ):
+        self.require_expiry = require_expiry
         self.root = root.resolve(strict=True)
         self.partition = partition
 
@@ -78,8 +112,9 @@ class LocalActivities:
         return cases
 
     def execute(self, job: Job) -> str:
-        if not 1 <= job.budget <= 1024:
-            raise ValueError("Invalid budget")
+        job.check()
+        if self.require_expiry and job.expires is None:
+            raise ValueError("Missing job expiry")
         cases = self._read(job.source, job.budget)
         if job.mode == "review":
             body = review(cases, seed=job.seed, floor=job.floor).model_dump_json()
@@ -143,3 +178,50 @@ def schedule(job: Job, queue: str, workflow_id: str, minutes: int) -> Schedule:
         ),
         spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(minutes=minutes))]),
     )
+
+
+def bounded_schedule(
+    job: Job, queue: str, workflow_id: str, minutes: int, actions: int
+) -> Schedule:
+    """Stage paused. An explicit operator unpause starts a bounded interval schedule."""
+    if (
+        not 1 <= actions <= 100
+        or not 1 <= minutes <= 1440
+        or not job.expires
+        or job.expires <= time.time() + 30
+    ):
+        raise ValueError("Invalid schedule limits")
+    job.check()
+    end = datetime.fromtimestamp(job.expires, tz=UTC)
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            QualityWorkflow.run,
+            job,
+            id=workflow_id,
+            task_queue=queue,
+            execution_timeout=timedelta(minutes=4),
+        ),
+        spec=ScheduleSpec(
+            intervals=[ScheduleIntervalSpec(every=timedelta(minutes=minutes))],
+            start_at=datetime.now(UTC) + timedelta(seconds=30),
+            end_at=end,
+        ),
+        state=ScheduleState(paused=True, limited_actions=True, remaining_actions=actions),
+        policy=SchedulePolicy(
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=timedelta(minutes=1),
+            pause_on_failure=True,
+        ),
+    )
+
+
+async def stop_schedule(client: Client, handle: ScheduleHandle) -> None:
+    """Pause future starts and request cancellation of the reported active runs."""
+    await handle.pause(note="Operator stop")
+    for action in (await handle.describe()).info.running_actions:
+        if not isinstance(action, ScheduleActionExecutionStartWorkflow):
+            raise ValueError("Unexpected action")
+        wf = client.get_workflow_handle(
+            action.workflow_id, first_execution_run_id=action.first_execution_run_id
+        )
+        await wf.cancel()

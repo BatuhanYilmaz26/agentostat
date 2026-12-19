@@ -59,3 +59,118 @@ async def test_history_replay(tmp_path: Path) -> None:
     assert result == actions.execute(job)
     assert "corrected" not in history.to_json()
     await Replayer(workflows=[QualityWorkflow]).replay_workflow(history)
+
+
+def test_expiry_and_limits(tmp_path: Path) -> None:
+    import time
+    from dataclasses import replace
+
+    from examples.quality_jobs import bounded_schedule
+
+    job = Job("review", store(tmp_path), expires=int(time.time()) + 600)
+    config = bounded_schedule(job, "q", "w", 5, 2)
+    assert config.state.paused and config.state.remaining_actions == 2
+    assert config.spec.end_at and config.policy.pause_on_failure
+    with pytest.raises(ValueError):
+        bounded_schedule(job, "q", "w", 5, 101)
+    with pytest.raises(ValueError):
+        LocalActivities(tmp_path, ("legacy", "build", "fixture")).execute(replace(job, expires=1))
+    assert not (tmp_path / "quality.sqlite3").exists()
+
+
+@pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
+async def test_schedule_lifecycle(tmp_path: Path) -> None:
+    import asyncio
+    import time
+
+    from temporalio.client import (
+        ScheduleActionExecutionStartWorkflow,
+        WorkflowExecutionStatus,
+        WorkflowFailureError,
+    )
+
+    from examples.quality_jobs import bounded_schedule, stop_schedule
+
+    client = await Client.connect("127.0.0.1:7233")
+    digest = store(tmp_path)
+    actions = LocalActivities(tmp_path, ("legacy", "build", "fixture"))
+    for job in (
+        Job("review", digest, expires=int(time.time()) + 600),
+        Job("candidate", digest, digest, expires=int(time.time()) + 600),
+        Job("synthesis", digest, expires=int(time.time()) + 600),
+    ):
+        queue = "schedule-" + uuid4().hex
+        handle = await client.create_schedule(queue, bounded_schedule(job, queue, queue, 60, 2))
+        try:
+            assert (await handle.describe()).schedule.state.paused
+            await handle.unpause()
+            await handle.pause()
+            async with worker(client, queue, actions), asyncio.timeout(35):
+                await handle.trigger()
+                for _ in range(90):
+                    description = await handle.describe()
+                    if description.info.recent_actions:
+                        break
+                    await asyncio.sleep(0.2)
+                action = description.info.recent_actions[-1].action
+                assert isinstance(action, ScheduleActionExecutionStartWorkflow)
+                run = client.get_workflow_handle(
+                    action.workflow_id, run_id=action.first_execution_run_id
+                )
+                assert await run.result() == actions.execute(job)
+                await Replayer(workflows=[QualityWorkflow]).replay_workflow(
+                    await run.fetch_history()
+                )
+            if job.mode == "review":
+                # Request cancellation before a replacement worker starts.
+                await handle.trigger()
+                for _ in range(90):
+                    info = (await handle.describe()).info
+                    if info.running_actions and info.num_actions >= 2:
+                        break
+                    await asyncio.sleep(0.2)
+                active = info.running_actions[-1]
+                assert isinstance(active, ScheduleActionExecutionStartWorkflow)
+                target = client.get_workflow_handle(
+                    active.workflow_id, run_id=active.first_execution_run_id
+                )
+                await stop_schedule(client, handle)
+                async with worker(client, queue, actions), asyncio.timeout(35):
+                    with pytest.raises(WorkflowFailureError):
+                        await target.result()
+                    assert (await target.describe()).status == WorkflowExecutionStatus.CANCELED
+        finally:
+            await handle.delete()
+
+
+@pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
+async def test_job_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import sys
+    import time
+
+    from examples.job_control import main, tls_config
+
+    name = "test-" + uuid4().hex
+    monkeypatch.setenv("TEMPORAL_ENDPOINT", "127.0.0.1:7233")
+    monkeypatch.setenv("TEMPORAL_NAMESPACE", "default")
+    monkeypatch.delenv("TEMPORAL_CERT_FILE", raising=False)
+    with pytest.raises(KeyError):
+        tls_config("temporal.example:7233")
+    client = await Client.connect("127.0.0.1:7233")
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps(dict(mode="review", source=store(tmp_path), expires=int(time.time()) + 600))
+    )
+    monkeypatch.setattr(sys, "argv", ["control", "stage", name, "--job", str(path)])
+    await main()
+    try:
+        assert json.loads(capsys.readouterr().out)["paused"]
+        for command in ["resume", "status", "stop"]:
+            monkeypatch.setattr(sys, "argv", ["control", command, name])
+            await main()
+            assert json.loads(capsys.readouterr().out)["paused"] == (command == "stop")
+    finally:
+        await client.get_schedule_handle("agentostat-" + name).delete()
