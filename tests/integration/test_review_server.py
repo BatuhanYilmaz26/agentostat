@@ -1,0 +1,177 @@
+"""Exercise the deployable service in a uniquely named disposable database."""
+
+import asyncio
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from uuid import uuid4
+
+import asyncpg
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from examples.plain_python_replay import example
+from quality_engine.identity import Access
+from quality_engine.review import RUBRIC
+from quality_engine.review_server import api, check_role, migrate, transaction
+from quality_engine.service import Principal
+
+ADMIN = "postgresql://agentostat:agentostat@127.0.0.1:5432/"
+pytestmark = pytest.mark.skipif(
+    os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires disposable Compose database"
+)
+
+
+async def test_isolation(tmp_path: Path) -> None:
+    name = "review_" + uuid4().hex
+    role = "app_" + uuid4().hex
+    password = secrets.token_hex(20)
+    admin = await asyncpg.connect(ADMIN + "agentostat")
+    db_created = role_created = False
+    try:
+        await admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+        role_created = True
+        await admin.execute(f"CREATE DATABASE {name}")
+        db_created = True
+        await migrate(ADMIN + name, role)
+        owner = await asyncpg.connect(ADMIN + name)
+        try:
+            with pytest.raises(PermissionError):
+                await check_role(owner)
+        finally:
+            await owner.close()
+        await exercise(tmp_path, f"postgresql://{role}:{password}@127.0.0.1:5432/{name}")
+    finally:
+        if db_created:
+            await admin.execute(f"DROP DATABASE {name}")
+        if role_created:
+            await admin.execute(f"DROP ROLE {role}")
+        await admin.close()
+
+
+async def exercise(tmp_path: Path, dsn: str) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = (
+        key.public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode()
+    )
+    roles = {
+        "host": ["submit", "read", "review", "erase", "export"],
+        "alice": ["review"],
+        "bob": ["review"],
+        "other": ["read", "submit", "export"],
+    }
+    path = tmp_path / "policy"
+    now = int(time.time())
+    path.write_text(
+        json.dumps(
+            dict(
+                issuer="https://issuer.example",
+                audience="agentostat",
+                expires=now + 600,
+                public_keys={"a": pem},
+                revoked=[],
+                grants=[
+                    dict(
+                        subject=s,
+                        client="cli",
+                        tenant="other" if s == "other" else "demo",
+                        project="local",
+                        environment="test",
+                        region="local",
+                        capabilities=c,
+                    )
+                    for s, c in roles.items()
+                ],
+            )
+        )
+    )
+
+    def auth(subject: str) -> dict[str, str]:
+        claims = dict(
+            iss="https://issuer.example",
+            aud="agentostat",
+            iat=now,
+            nbf=now,
+            exp=now + 300,
+            jti="test",
+            sub=subject,
+            client_id="cli",
+            scope=" ".join("agentostat." + v for v in roles["host"]),
+        )
+        token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "a", "typ": "at+jwt"})
+        return {"authorization": "Bearer " + token}
+
+    server = api("local", Access(path), dsn, size=2)
+    async with (
+        server.router.lifespan_context(server),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://test/v1/",
+            headers=auth("host"),
+        ) as c,
+    ):
+        case = example()
+        a, b = await asyncio.gather(c.post("submit", json=case), c.post("submit", json=case))
+        assert a.status_code == b.status_code == 200 and a.json() == b.json()
+        ref = {"run_id": "first", "digest": a.json()["digest"]}
+        assert (await c.post("submit", json=example(case="changed"))).status_code == 409
+        assert (await c.post("submit", json=case, headers=auth("other"))).status_code == 403
+        assert (await c.post("read", json=ref, headers=auth("other"))).status_code == 404
+        assert (await c.post("read", json=ref, headers=auth("bob"))).status_code == 403
+        marks = {k: dict(event_id="e1", passed=True) for k in RUBRIC}
+        vote = dict(envelope=case, digest=ref["digest"], marks=marks)
+        assert (await c.post("review", json=vote)).status_code == 403
+        marks["intent"]["event_id"] = "wrong"
+        assert (await c.post("review", json=vote, headers=auth("alice"))).status_code == 422
+        marks["intent"]["event_id"] = "e1"
+        for _ in range(2):
+            assert (await c.post("review", json=vote, headers=auth("alice"))).json() == a.json()
+        assert (await c.post("read", json=ref)).json()["outcome"] == "pending"
+        marks["intent"]["passed"] = False
+        assert (await c.post("review", json=vote, headers=auth("alice"))).status_code == 409
+        assert (await c.post("review", json=vote, headers=auth("bob"))).json() == a.json()
+        result = (await c.post("read", json=ref)).json()
+        assert result["checks"]["intent"] == "disputed" and result["outcome"] == "unknown"
+        cursor = {"after": 0}
+        assert (await c.post("export", json=cursor, headers=auth("other"))).json() == {
+            "changes": []
+        }
+        changes = (await c.post("export", json=cursor)).json()["changes"]
+        assert [x["action"] for x in changes] == ["submit", "review", "review"]
+        cursor["after"] = changes[-1]["position"]
+    # Reconnect with a single physical session to force scope reuse.
+    server = api("local", Access(path), dsn, size=1)
+    async with (
+        server.router.lifespan_context(server),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://test/v1/",
+            headers=auth("host"),
+        ) as c,
+    ):
+        pool = server.state.pool
+        sql = "SELECT count(*) FROM agentostat.reviews"
+        for tenant in ("demo", "other", "demo"):
+            p = Principal((tenant, "local", "test"), "local", frozenset())
+            async with transaction(pool, p) as conn:
+                assert await conn.fetchval(sql) == int(tenant == "demo")
+                if tenant == "demo":
+                    state = await conn.fetchval("SELECT state FROM agentostat.reviews")
+                    assert "alice" not in state and "tool_proposed" not in state
+            assert await pool.fetchval(sql) == 0
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await pool.execute("INSERT INTO agentostat.reviews VALUES('wrong','wrong',null)")
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await pool.execute("DELETE FROM agentostat.changes")
+        for _ in range(2):
+            assert (await c.post("erase", json=ref)).json()["erased"]
+        assert (await c.post("submit", json=case)).status_code == 410
+        tail = (await c.post("export", json=cursor)).json()["changes"]
+        assert len(tail) == 1 and tail[0]["action"] == "erase"

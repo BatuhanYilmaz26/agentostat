@@ -119,3 +119,7 @@ The separate CX lab advisory remains open.
 ## Authenticated replay
 
 [Identity tests](../tests/unit/test_identity.py) used a real Uvicorn loopback socket with signed synthetic access tokens. ASGI checks included revocation mid-body, unknown keys, duplicate authorization headers, expiry, scope and rate limits. Real identity federation, TLS ingress and multi-replica rollout remain unverified.
+
+## PostgreSQL review
+
+[Integration test](../tests/integration/test_review_server.py) used a fresh database and non-owner login in the local Compose stack. Verified concurrent duplicate delivery, changed evidence, blinded independent ballots, conflict, denial to a different tenant, reconnect, single-session reuse, direct SQL without scope, owner rejection, tombstones and cursor delivery. This is a local database with ephemeral signing keys. No hosted database, external reviewers or downstream deletion were exercised.

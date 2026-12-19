@@ -33,3 +33,29 @@ uv run --offline --no-sync python -m uvicorn quality_engine.identity:app --facto
 ```
 
 POST one application/json [envelope](../examples/plain_python_replay.py) to `/v1/replay` using an Authorization bearer header. A valid transport response may still report a failed check. The default process admits four concurrent requests and 60 requests per subject/client per fixed minute. Restart resets these counters. Use the [test suite](../tests/unit/test_identity.py) to exercise temporary keys over loopback, denial, rotation and mid-request revocation without a real issuer. No automatic discovery or remote key fetching.
+
+## Durable review
+
+Run [the review service](../src/quality_engine/review_server.py) separately with the same identity contract. Provision a private PostgreSQL database per approved region. Use a dedicated migration identity and a separate unprivileged login with CONNECT, no schema CREATE, no role memberships, no elevated attributes and no owner rights. Revoke public schema creation. Restrict connectivity to the service. Require verified TLS and inject URLs via a secret manager. Never use Compose credentials outside a disposable test.
+
+1. In a one-time migration job set AGENTOSTAT_MIGRATOR_URL and AGENTOSTAT_RUNTIME_ROLE (the unprivileged login name). Run `python -m quality_engine.review_server`. This creates schema agentostat in one transaction. Repeating against an existing schema fails closed. Keep migration access away from the runtime.
+2. In a separate workload set AGENTOSTAT_DATABASE_URL to the runtime DSN, AGENTOSTAT_REGION and AGENTOSTAT_POLICY_FILE. Use one fixed issuer per database and stable subject IDs. Check the effective privileges before startup. Every pooled connection verifies forced row security and rejects elevated identities. A custom PostgreSQL setting carries the authenticated boundary inside each transaction. This contains omitted SQL predicates. A party with database credentials can set that variable directly, so never expose SQL to tenants.
+3. Start the server with the command below. Assign each action to its own client with the matching capability and token scope, e.g. review and agentostat.review. Keep reviewer grants separate from reading, submission and administration.
+
+```powershell
+uv run --offline --no-sync python -m uvicorn quality_engine.review_server:app --factory --host 127.0.0.1 --port 8011 --no-access-log --no-proxy-headers
+```
+
+All endpoints take POST application/json. Send the original sanitized case with opaque IDs. Store the returned digest and item ID at the host. A host should give each reviewer the same evidence through its own access-controlled UI.
+
+| Path | Request | Result |
+| --- | --- | --- |
+| /v1/submit | One replay envelope | Same run and digest deduplicate. Changed data returns 409 |
+| /v1/review | envelope, digest and marks keyed by all [nine criteria](../src/quality_engine/review.py). Each mark contains an event_id and boolean passed | Two distinct non-submitter subjects. No reviewer identities or prior votes in the response. A changed vote returns 409 |
+| /v1/read | run_id and digest | Pending until two ballots. Disagreements remain disputed. Replay failures still count |
+| /v1/erase | run_id and digest | Clears state including ballots. Keeps a scoped tombstone that blocks reingestion |
+| /v1/export | after as integer, initially 0 | Up to 100 ordered changes with position, item, action and created time |
+
+For a complete request sequence see the [database test](../tests/integration/test_review_server.py). The online service reviews all admitted submissions. Use the offline sampler for population estimates. The service never approves a business effect.
+
+Writers serialize per partition. The change feed and review state commit together. Consumers must deduplicate by partition and position, process erasures and persist the last applied position atomically with the downstream update. Gaps are normal. On ambiguous failure retry identical requests. Reconcile all source IDs at the host. Keep a separate retention policy for the restricted pseudonymous audit log, backups and feed consumers. The database never stores the supplied transcript. Event IDs, subject digests and run digests can still be identifying. Erasure here cannot remove independent copies.
