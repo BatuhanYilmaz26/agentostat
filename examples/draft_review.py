@@ -5,6 +5,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
+from quality_engine.archive import Archive
 from quality_engine.drafts import Draft, Trial, harvest, search
 from quality_engine.replay import compare_reports, run_replay_suite
 from quality_engine.review import Snapshot, review
@@ -58,6 +59,8 @@ def run(run_id: str, strategy: str) -> ReplayEnvelope:
 def demonstrate(output: Path) -> Draft:
     output.mkdir(parents=True, exist_ok=False)
     case = run("original", "first")
+    archive = Archive(output / "evidence.sqlite3", case.scope.partition_key)
+    case = archive.get(archive.put(case, offset=1))
     row = review([case], seed=9, floor=0.05).rows[0]
     diagnosis = RCARecord(
         snapshot_revision="release1",
@@ -96,6 +99,8 @@ def demonstrate(output: Path) -> Draft:
         rollback="release1",
     )
     candidate = run("candidate", draft.text)
+    archive.put(rerun, offset=2)
+    archive.put(candidate, offset=3)
     comparison = compare_reports(run_replay_suite([rerun]), run_replay_suite([candidate]))
     if comparison.exit_code or not draft.gate_passed:
         raise ValueError("Blocked draft")
@@ -105,6 +110,7 @@ def demonstrate(output: Path) -> Draft:
         json.dumps(
             {
                 "state": "draft",
+                "archive_counts": archive.rollup(through=3),
                 "digest": draft.digest,
                 "proposal": asdict(draft),
                 "diagnosis": diagnosis.model_dump(mode="json"),
