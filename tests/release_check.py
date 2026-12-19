@@ -1,5 +1,6 @@
-"""Build with the preinstalled backend. No installation, index or publication."""
+"""Build with the preinstalled backend. Optional local wheel installation without index access."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
@@ -19,6 +21,11 @@ def digest(path: Path) -> str:
 
 def verify_metadata(raw: bytes) -> None:
     attrs = BytesParser().parsebytes(raw)
+    version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    if attrs.get_all("Name") != ["agentostat"] or attrs.get_all("Version") != [version]:
+        raise ValueError("Unexpected package identity")
     if attrs.get_all("Provides-Extra") != ["server"]:
         raise ValueError("Unexpected distribution extras")
     if attrs.get_all("License-Expression") != ["MIT"] or attrs.get_all("License-File") != [
@@ -27,7 +34,103 @@ def verify_metadata(raw: bytes) -> None:
         raise ValueError("Invalid license metadata")
 
 
-def verify(target: Path) -> None:
+def installed_smoke(wheel: Path, expected: str) -> None:
+    """Install only the inspected local artifact. Borrow already reviewed dependencies."""
+    if digest(wheel) != expected or not wheel.name.endswith("-py3-none-any.whl"):
+        raise ValueError("Unexpected local artifact")
+    wheel = wheel.resolve()
+    root = Path.cwd()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("UV_", "PYTHON", "PIP_")) and k != "VIRTUAL_ENV"
+    }
+    env["PYTHONNOUSERSITE"] = "1"
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work).resolve()
+        if tmp.is_relative_to(root):
+            raise ValueError("Set the system temporary directory outside the checkout")
+        venv = tmp / "trial"
+        uv = ["uv", "--no-config", "--offline", "--no-python-downloads", "--no-cache"]
+        subprocess.run(
+            [*uv, "venv", "--python", sys.executable, str(venv)], cwd=tmp, env=env, check=True
+        )
+        scripts = venv / ("Scripts" if os.name == "nt" else "bin")
+        python = str(scripts / ("python.exe" if os.name == "nt" else "python"))
+        subprocess.run(
+            [
+                *uv,
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--no-index",
+                "--no-deps",
+                "--no-build",
+                "--require-hashes",
+                "-r",
+                "-",
+            ],
+            input=f"{wheel.as_uri()} --hash=sha256:{expected}\n",
+            text=True,
+            cwd=tmp,
+            env=env,
+            check=True,
+        )
+        pure = Path(
+            subprocess.check_output(
+                [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                text=True,
+                cwd=tmp,
+                env=env,
+            ).strip()
+        ).resolve()
+        if not pure.is_relative_to(venv):
+            raise ValueError("Unexpected install environment")
+        # A plain path appends dependencies after our installation, without running
+        # editable hooks or other .pth files from the original environment.
+        (pure / "reviewed_runtime.pth").write_text(
+            sysconfig.get_path("purelib") + "\n", encoding="utf-8"
+        )
+        subprocess.run(
+            [
+                python,
+                "-I",
+                "-c",
+                "from pathlib import Path; import sys,importlib.metadata as m;"
+                "import quality_engine as q,quality_engine.review_server as s,"
+                "quality_engine.identity;"
+                "base=Path(sys.argv[1]); dist=m.distribution('agentostat');"
+                "assert Path(dist.locate_file('')).resolve()==base;"
+                "assert dist.metadata['License-Expression']=='MIT';"
+                "assert all(Path(mod.__file__).resolve().is_relative_to(base) "
+                "for mod in (q,s,quality_engine.identity))",
+                str(pure),
+            ],
+            check=True,
+            cwd=tmp,
+            env=env,
+        )
+        launcher = scripts / ("agentostat.exe" if os.name == "nt" else "agentostat")
+        for fixture, status in [("cases", 1), ("candidate", 0), ("absent", 2)]:
+            base = tmp if status == 2 else root / "docs/contracts"
+            path = base / (fixture + ".jsonl")
+            report = tmp / (fixture + ".json")
+            result = subprocess.run(
+                [str(launcher), "replay", str(path), "--output", str(report)],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                timeout=30,
+            )
+            if result.returncode != status or report.exists() != (status != 2):
+                raise ValueError(f"Unexpected installed CLI result on {fixture}")
+            if status != 2 and json.loads(report.read_bytes())["exit_code"] != status:
+                raise ValueError("Incorrect report")
+        print("Installed wheel imports and CLI exits 1, 0, 2 verified")
+
+
+def verify(target: Path, *, install_check: bool = False) -> None:
     from hatchling.build import build_sdist, build_wheel  # type: ignore[import-not-found]
 
     root = Path.cwd()
@@ -46,6 +149,7 @@ def verify(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=False)
     wheel = target / build_wheel(str(target))
     source = target / build_sdist(str(target))
+    wheel_hash = digest(wheel)
     license_files = {"LICENSE"}
     notice = (root / "LICENSE").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as work:
@@ -70,7 +174,7 @@ def verify(target: Path) -> None:
             rebuilt = tmp / build_wheel(work)
         finally:
             os.chdir(root)
-        if digest(rebuilt) != digest(wheel):
+        if digest(rebuilt) != wheel_hash:
             raise ValueError("Rebuilt wheel differs")
         with zipfile.ZipFile(wheel) as z:
             prefix = wheel.name.split("-py3-")[0] + ".dist-info/"
@@ -109,6 +213,8 @@ def verify(target: Path) -> None:
                 cwd=work,
                 check=True,
             )
+    if install_check:
+        installed_smoke(wheel, wheel_hash)
     sbom = target / "sbom.cdx.json"
     subprocess.run(
         [
@@ -137,9 +243,13 @@ def verify(target: Path) -> None:
     manifest = {
         "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"])),
+        "installed_smoke": install_check,
+        "python": sys.version.split()[0],
         "lock_sha256": digest(root / "uv.lock"),
         "files": {f.name: digest(f) for f in (wheel, source, sbom)},
     }
+    if digest(wheel) != wheel_hash:
+        raise ValueError("Wheel changed during verification")
     if manifest["dirty"] or manifest["commit"] != head:
         raise ValueError("Checkout changed during verification")
     (target / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -147,4 +257,12 @@ def verify(target: Path) -> None:
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", type=Path)
+    parser.add_argument(
+        "--install-check",
+        action="store_true",
+        help="Install only the inspected first-party wheel in a temporary offline environment",
+    )
+    args = parser.parse_args()
+    verify(args.target.resolve(), install_check=args.install_check)
