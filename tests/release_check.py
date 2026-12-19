@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import zipfile
@@ -20,6 +21,14 @@ def verify(target: Path) -> None:
     from hatchling.build import build_sdist, build_wheel  # type: ignore[import-not-found]
 
     root = Path.cwd()
+    if not target.resolve().is_relative_to((root / "dist").resolve()):
+        raise ValueError("Choose a new target under dist")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"]):
+        raise ValueError("A clean revision is required")
+    subprocess.run([sys.executable, "-I", "tests/check_distribution.py"], check=True)
+    subprocess.run(["uv", "lock", "--check", "--offline"], check=True)
+
     tracked = set(subprocess.check_output(["git", "ls-files", "src"], text=True).splitlines())
     code = {n.removeprefix("src/") for n in tracked if n.endswith((".py", "py.typed"))}
     if not code or not (root / "uv.lock").exists():
@@ -66,11 +75,19 @@ def verify(target: Path) -> None:
                 [
                     sys.executable,
                     "-I",
+                    "-S",
                     "-c",
-                    "import sys, runpy; sys.path.insert(0,sys.argv.pop(1));import quality_engine;"
+                    "import sys, importlib.metadata as meta; "
+                    "wheel=sys.argv.pop(1);sys.path[:0]=[wheel,sys.argv.pop(1)];"
+                    "import quality_engine,quality_engine.review_server,quality_engine.identity;"
+                    "assert quality_engine.review_server.__file__.startswith(wheel);"
+                    "assert quality_engine.identity.__file__.startswith(wheel);"
                     "assert '.whl' in quality_engine.__file__;"
-                    "runpy.run_module('quality_engine.replay.cli',run_name='__main__')",
+                    "dist=next(meta.distributions(path=[wheel]));"
+                    "entry,=dist.entry_points.select(group='console_scripts',name='agentostat');"
+                    "entry.load()()",
                     str(path),
+                    sysconfig.get_path("purelib"),
                     "replay",
                     str(root / "docs/contracts/candidate.jsonl"),
                 ],
@@ -97,7 +114,10 @@ def verify(target: Path) -> None:
         stdout=subprocess.DEVNULL,
     )
     packages = {c["name"] for c in json.loads(sbom.read_bytes())["components"]}
-    if packages & {"orjson", "fastmcp", "langgraph"} or not {"asyncpg", "pyjwt"} <= packages:
+    if (
+        packages & {"orjson", "fastmcp", "langgraph", "pydantic-evals", "gepa", "temporalio"}
+        or not {"asyncpg", "pyjwt"} <= packages
+    ):
         raise ValueError("Unexpected server dependency graph")
     manifest = {
         "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -105,6 +125,8 @@ def verify(target: Path) -> None:
         "lock_sha256": digest(root / "uv.lock"),
         "files": {f.name: digest(f) for f in (wheel, source, sbom)},
     }
+    if manifest["dirty"] or manifest["commit"] != head:
+        raise ValueError("Checkout changed during verification")
     (target / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(json.dumps(manifest))
 
