@@ -1,0 +1,37 @@
+name: Evidence contracts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check fixture verdicts and malformed inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I docs/contracts/check_examples.py
+          python3 -I docs/contracts/test_examples.py
+      - name: Require a blocked baseline and passing correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          python3 -I docs/contracts/check_examples.py docs/contracts/cases.jsonl || status=$?
+          test "$status" = 1
+          python3 -I docs/contracts/check_examples.py docs/contracts/candidate.jsonl
+          echo "Build evidence gate rejected the seeded failure and accepted the corrected fixture." >> "$GITHUB_STEP_SUMMARY"
