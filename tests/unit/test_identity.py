@@ -84,6 +84,7 @@ async def test_rotation_revocation_and_scope(
                 await c.post("/v1/replay", json=example(), headers={"authorization": token})
             ).status_code
 
+        assert (await c.get("/readyz")).status_code == 204
         token = issuer.sign()
         assert await post(token) == 200
         assert await post(issuer.sign(scope="agentostat.erase")) == 403
@@ -110,6 +111,8 @@ async def test_rotation_revocation_and_scope(
         assert await post(token) == 401
         assert await post(issuer.sign(kid="b")) == 200
         issuer.path.write_text("{}")
+        assert (await c.get("/readyz")).status_code == 503
+        assert (await c.get("/livez")).status_code == 204
         assert await post(token) == 401
         with pytest.raises(ValueError):
             app()

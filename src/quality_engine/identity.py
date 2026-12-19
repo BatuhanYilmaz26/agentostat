@@ -12,7 +12,7 @@ import jwt
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from quality_engine.schemas.replay import ScopeToken, reject_duplicate_keys
@@ -132,8 +132,40 @@ class Access:
             return None
 
 
+def health(server: FastAPI, access: Access, region: str, *, database: bool = False) -> None:
+    def valid() -> bool:
+        doc = policy(access.path)
+        for pem in doc.public_keys.values():
+            key = load_pem_public_key(pem.encode())
+            if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
+                return False
+        return any(
+            g.region == region and any((c != "replay") == database for c in g.capabilities)
+            for g in doc.grants
+        )
+
+    @server.get("/livez")
+    async def live() -> Response:
+        return Response(status_code=204)
+
+    @server.get("/readyz")
+    async def ready() -> Response:
+        try:
+            async with asyncio.timeout(2):
+                ok = await asyncio.to_thread(valid)
+                if ok and database:
+                    ok = await server.state.pool.fetchval(
+                        "SELECT row_security_active('agentostat.reviews') AND "
+                        "row_security_active('agentostat.changes')"
+                    )
+        except Exception:
+            ok = False
+        return Response(status_code=204 if ok else 503, headers={"Cache-Control": "no-store"})
+
+
 def app() -> FastAPI:
-    return create_replay_app(
-        region=os.environ["AGENTOSTAT_REGION"],
-        authenticate=Access(Path(os.environ["AGENTOSTAT_POLICY_FILE"])),
-    )
+    access = Access(Path(os.environ["AGENTOSTAT_POLICY_FILE"]))
+    region = os.environ["AGENTOSTAT_REGION"]
+    server = create_replay_app(region=region, authenticate=access)
+    health(server, access, region)
+    return server

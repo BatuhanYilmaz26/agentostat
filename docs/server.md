@@ -1,5 +1,7 @@
 # Private replay service
 
+See [regional deployment](deployment.md) for private cluster resources, readiness and rollback checks.
+
 The optional server group supplies [PyJWT](https://pyjwt.readthedocs.io/en/stable/api.html), cryptography and asyncpg. The offline CLI requires no identity service. Use the existing locked server environment behind an authenticated private TLS ingress. Strip forwarded identity and duplicate authorization headers, reject cleartext traffic, disable request logging, enforce fleet-wide quotas and protect against slow clients. No bearer credentials in URLs.
 
 ## Identity contract

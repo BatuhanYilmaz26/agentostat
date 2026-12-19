@@ -121,6 +121,7 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
             headers=auth("host"),
         ) as c,
     ):
+        assert (await c.get("http://test/readyz")).status_code == 204
         case = example()
         a, b = await asyncio.gather(c.post("submit", json=case), c.post("submit", json=case))
         assert a.status_code == b.status_code == 200 and a.json() == b.json()

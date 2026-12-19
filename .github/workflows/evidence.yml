@@ -26,6 +26,12 @@ jobs:
           set -euo pipefail
           python3 -I docs/contracts/check_examples.py
           python3 -I docs/contracts/test_examples.py
+      - name: Check deployment boundaries and Python syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -m compileall -q src examples tests
+          python3 -I tests/unit/test_deployment.py
       - name: Require a blocked baseline and passing correction
         shell: bash
         run: |

@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from quality_engine.identity import Access, Record
+from quality_engine.identity import Access, Record, health
 from quality_engine.replay import canonical_digest
 from quality_engine.review import RUBRIC, Criterion, Label, review
 from quality_engine.schemas.replay import (
@@ -237,6 +237,8 @@ def api(region: str, access: Access, dsn: str, *, size: int = 4) -> FastAPI:
             yield
 
     server = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    health(server, access, region, database=True)
 
     @server.post("/v1/{operation}")
     async def execute(request: Request, operation: str) -> JSONResponse:
