@@ -125,15 +125,35 @@ async def perform(conn: Any, p: Principal, operation: str, raw: bytes) -> dict[s
     actor = canonical_digest([scope, p.subject])[7:]
     if operation == "export":
         after = Cursor.model_validate(unpack(raw)).after
+        # Read the page and high-water position from the same statement snapshot.
         rows = await conn.fetch(
             """
-          SELECT position,item,action,created FROM agentostat.changes
-          WHERE boundary=$1 AND position>$2 ORDER BY position LIMIT 100
+          SELECT page.*,h.head FROM (
+            SELECT coalesce(max(position),0) AS head FROM agentostat.changes
+            WHERE boundary=$1
+          ) h LEFT JOIN LATERAL (
+            SELECT position,item,action,created FROM agentostat.changes
+            WHERE boundary=$1 AND position>$2 ORDER BY position LIMIT 100
+          ) page ON true ORDER BY page.position
         """,
             scope,
             after,
         )
-        return {"changes": [dict(r, created=r["created"].isoformat()) for r in rows]}
+        head = rows[0]["head"]
+        if after > head:
+            raise HTTPException(409)
+        changes = [
+            dict(
+                position=r["position"],
+                item=r["item"],
+                action=r["action"],
+                created=r["created"].isoformat(),
+            )
+            for r in rows
+            if r["position"] is not None
+        ]
+        page = dict(boundary=scope, after=after, head=head, changes=changes)
+        return dict(page, digest=canonical_digest(page))
     ballot = None
     case = None
     if operation in ("submit", "review"):

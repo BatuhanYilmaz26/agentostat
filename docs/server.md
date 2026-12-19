@@ -61,3 +61,15 @@ All endpoints take POST application/json. Send the original sanitized case with 
 For a complete request sequence see the [database test](../tests/integration/test_review_server.py). The online service reviews all admitted submissions. Use the offline sampler for population estimates. The service never approves a business effect.
 
 Writers serialize per partition. The change feed and review state commit together. Consumers must deduplicate by partition and position, process erasures and persist the last applied position atomically with the downstream update. Gaps are normal. On ambiguous failure retry identical requests. Reconcile all source IDs at the host. Keep a separate retention policy for the restricted pseudonymous audit log, backups and feed consumers. The database never stores the supplied transcript. Event IDs, subject digests and run digests can still be identifying. Erasure here cannot remove independent copies.
+
+## Independent reporting database
+
+Run the [reporting client](../src/quality_engine/projection.py) as a separate export-only identity. Set AGENTOSTAT_REVIEW_ORIGIN to the trusted HTTPS origin and inject AGENTOSTAT_EXPORT_TOKEN through the workload secret manager. Use one protected directory per region and partition. Avoid logging tokens or storing databases in the checkout.
+
+```powershell
+python -m quality_engine.projection reports.sqlite3 region/tenant/project/environment
+```
+
+Each invocation pulls at most 100 transitions, checks the boundary, page digest and source position, then commits the deduplication journal and counters in one SQLite transaction. Schedule one consumer per partition. Continue until the after cursor stops advancing. Compare the resulting position to the source head before treating counts as current. A failed or stale page requires reconciliation. Never reset a lagging source by dropping the consumer journal. A digest detects corruption. Server authentication depends on the configured origin and TLS.
+
+Counts track lifecycle only. Reviewed means two votes were received, including disagreements. Erasing a review removes it from active totals and retains pseudonymous deduplication metadata. Protect this ledger independently from the primary database. The consumer does not delete copies held in other destinations.

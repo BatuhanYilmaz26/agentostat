@@ -159,3 +159,7 @@ uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
 ## Deployment contracts
 
 [Private cluster manifests](deployment.md) have offline tests for pinned references, network scope, database isolation, minimum rollout capacity and a read-only non-root runtime. Readiness was exercised through the application with valid and invalid policy and a live local PostgreSQL connection. No cluster API, registry or cloud rollout was used.
+
+## Reporting feed
+
+The local PostgreSQL integration test delivered a signed-in export to an independent SQLite consumer and applied the erasure after reopening the database. [Projection tests](../tests/unit/test_projection.py) check replay, changed delivery, pagination, incomplete pages, stale cursors and atomic rollback. The HTTP transport is simulated.

@@ -18,8 +18,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from examples.plain_python_replay import example
 from quality_engine.identity import Access
+from quality_engine.projection import Projection
 from quality_engine.review import RUBRIC
-from quality_engine.review_server import api, check_role, migrate, transaction
+from quality_engine.review_server import api, boundary, check_role, migrate, transaction
 from quality_engine.service import Principal
 
 ADMIN = "postgresql://agentostat:agentostat@127.0.0.1:5432/"
@@ -145,10 +146,16 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         result = (await c.post("read", json=ref)).json()
         assert result["checks"]["intent"] == "disputed" and result["outcome"] == "unknown"
         cursor = {"after": 0}
-        assert (await c.post("export", json=cursor, headers=auth("other"))).json() == {
-            "changes": []
-        }
-        changes = (await c.post("export", json=cursor)).json()["changes"]
+        scope = boundary(Principal(("demo", "local", "test"), "local", frozenset()))
+        sink = Projection(tmp_path / "analytics.db", scope)
+        other = await c.post("export", json=cursor, headers=auth("other"))
+        assert not other.json()["changes"]
+        with pytest.raises(ValueError):
+            sink.apply(other.content)
+        first = await c.post("export", json=cursor)
+        changes = first.json()["changes"]
+        assert sink.apply(first.content) == sink.apply(first.content) == first.json()["head"]
+        assert sink.summary()["reviewed"] == 1
         assert [x["action"] for x in changes] == ["submit", "review", "review"]
         cursor["after"] = changes[-1]["position"]
     # Reconnect with a single physical session to force scope reuse.
@@ -178,7 +185,11 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         for _ in range(2):
             assert (await c.post("erase", json=ref)).json()["erased"]
         assert (await c.post("submit", json=case)).status_code == 410
-        tail = (await c.post("export", json=cursor)).json()["changes"]
+        page = await c.post("export", json=cursor)
+        tail = page.json()["changes"]
+        sink = Projection(tmp_path / "analytics.db", scope)
+        assert sink.apply(page.content) == page.json()["head"]
+        assert sink.summary()["erased"] == 1 and sink.summary()["reviewed"] == 0
         assert len(tail) == 1 and tail[0]["action"] == "erase"
         assert (await c.post("submit", json=example(run="survivor"))).status_code == 200
 
