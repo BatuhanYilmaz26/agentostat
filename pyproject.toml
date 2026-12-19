@@ -45,6 +45,9 @@ rag-app = [
 [project.scripts]
 agentostat = "quality_engine.replay.cli:entrypoint"
 
+[tool.hatch.build.targets.sdist]
+include = ["/src/quality_engine/**/*.py", "/src/quality_engine/py.typed", "/pyproject.toml", "/README.md"]
+
 [tool.hatch.build.targets.wheel]
 # src-layout prevents tests from accidentally importing un-packaged local folders.
 packages = ["src/quality_engine"]
