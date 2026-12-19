@@ -1,5 +1,11 @@
 # Evaluation protocol
 
+## Executable scope
+
+Run [the offline walkthrough](../examples/draft_review.py) for a deterministic comparison. The [grouped optimizer adapter](../src/quality_engine/optimizer.py) accepts an injected [optimize_anything implementation](https://github.com/gepa-ai/gepa/blob/54f5a0c55c8a801147888d5022199da81b9a5632/src/gepa/optimize_anything.py) and explicit host configuration. It limits scored pairs, withholds validation and test rows, and returns a candidate for separate evaluation. The host must enforce time, reflection and monetary budgets and restrict data rights before supplying an optimizer. [Tests](../tests/unit/test_optimizer.py) exercise the callback with a double. No GEPA installation or remote optimization is required for the local walkthrough.
+
+The [sampling library](../src/quality_engine/review.py) accepts preassigned strata, forced alert IDs, independent votes and missing counts. Review outcomes have no authorization role. OTel grouping uses tenant, project, environment, conversation and run when supplied. Legacy spans without run IDs remain session diagnostics only. Use replay events and independent authoritative receipts for release decisions.
+
 **Proposed methodology.** The current [retrieval experiment](../examples/evaluate.py) and [build checks](contracts/README.md) are deliberately small fixtures. Neither estimates field performance. This protocol defines what a wider claim would require.
 
 ## Start with the decision

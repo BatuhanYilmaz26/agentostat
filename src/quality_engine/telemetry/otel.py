@@ -44,6 +44,9 @@ class SessionTrajectory(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tenant_id: str | None = None
+    project_id: str | None = None
+    environment: str | None = None
+    run_id: str | None = None
     conversation_id: str = Field(min_length=1)
     agent_revision: str | None = None
     kb_version: str | None = None
@@ -204,22 +207,37 @@ def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTraje
 
 def group_spans(records: Sequence[tuple[str, NormalizedSpan]]) -> list[SessionTrajectory]:
     """Never merge tenants or attribute a mixed-revision session to one deployment."""
-    groups: dict[tuple[str | None, str], list[NormalizedSpan]] = {}
+    groups: dict[
+        tuple[str | None, str, str | None, str | None, str | None], list[NormalizedSpan]
+    ] = {}
     for conv_id, span in records:
         tenant = span.attributes.get("tenant.id")
-        groups.setdefault((tenant, conv_id), []).append(span)
+        project = span.attributes.get("agentostat.project.id")
+        environment = span.attributes.get("deployment.environment.name")
+        run = span.attributes.get("agentostat.run.id")
+        if any(
+            v is not None and (not isinstance(v, str) or not v.strip())
+            for v in (tenant, project, environment, run)
+        ):
+            raise ValueError("Invalid telemetry scope")
+        groups.setdefault((tenant, conv_id, project, environment, run), []).append(span)
 
     def common(items: list[NormalizedSpan], key: str) -> str | None:
-        values = {str(s.attributes[key]) for s in items if s.attributes.get(key)}
+        if any(not s.attributes.get(key) for s in items):
+            return None
+        values = {str(s.attributes[key]) for s in items}
         return next(iter(values)) if len(values) == 1 else None
 
     return [
         SessionTrajectory(
             tenant_id=tenant,
+            project_id=project,
+            environment=environment,
+            run_id=run,
             conversation_id=conv,
             agent_revision=common(items, "agent.revision"),
             kb_version=common(items, "kb.version"),
             spans=sorted(items, key=lambda span: (span.start_time_ns, span.span_id)),
         )
-        for (tenant, conv), items in groups.items()
+        for (tenant, conv, project, environment, run), items in groups.items()
     ]

@@ -247,3 +247,39 @@ async def test_langfuse_prompt_adapter_ttl_cache_fallback_and_staging(tmp_path: 
     staged = await adapter.publish_staging("refund-agent", "Preserve exact cents always.")
     assert staged.version == "5"
     assert staged_payloads[0]["labels"] == ["staging"]
+
+
+def test_grouping_separates_runs_and_unknown_revisions() -> None:
+    from quality_engine.telemetry.otel import NormalizedSpan, group_spans
+
+    def span(run: str, project: str, rev: str) -> NormalizedSpan:
+        return NormalizedSpan(
+            trace_id="t",
+            span_id=run + rev,
+            name="event",
+            start_time_ns=1,
+            end_time_ns=2,
+            attributes={
+                "tenant.id": "a",
+                "agentostat.run.id": run,
+                "agentostat.project.id": project,
+                "agent.revision": rev,
+            },
+        )
+
+    groups = group_spans(
+        [
+            ("c", s)
+            for s in [
+                span("one", "p", "v1"),
+                span("one", "p", ""),
+                span("two", "p", "v2"),
+                span("one", "q", "v1"),
+            ]
+        ]
+    )
+    assert [(g.run_id, g.project_id, g.agent_revision) for g in groups] == [
+        ("one", "p", None),
+        ("two", "p", "v2"),
+        ("one", "q", "v1"),
+    ]

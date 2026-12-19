@@ -27,6 +27,9 @@ class InteractionContext(BaseModel):
 
     tenant_id: str = Field(min_length=1)
     conversation_id: str = Field(min_length=1)
+    project_id: str | None = Field(default=None, min_length=1)
+    environment: str | None = Field(default=None, min_length=1)
+    run_id: str | None = Field(default=None, min_length=1)
     channel: Literal["chat", "email", "voice", "api"] = "api"
     user_context: UserContext
     # Immutable deploy & corpus identifiers prevent diagnosing old traces against HEAD.
@@ -41,6 +44,15 @@ class InteractionContext(BaseModel):
             "agent.revision": self.agent_revision,
             "kb.version": self.kb_version,
             "tenant.id": self.tenant_id,
+            **{
+                name: value
+                for name, value in (
+                    ("agentostat.project.id", self.project_id),
+                    ("deployment.environment.name", self.environment),
+                    ("agentostat.run.id", self.run_id),
+                )
+                if value is not None
+            },
         }
 
 
