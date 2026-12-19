@@ -162,8 +162,8 @@ $env:AGENTOSTAT_LOCAL_STACK = "1"
 $env:AGENTOSTAT_RESTORE_PROJECT = "YOUR_DISPOSABLE_PROJECT"
 uv run --offline --no-sync python -m pytest -q tests/integration/test_review_server.py
 Remove-Item Env:AGENTOSTAT_RESTORE_PROJECT
-Remove-Item Env:AGENTOSTAT_LOCAL_STACK
 uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
+Remove-Item Env:AGENTOSTAT_LOCAL_STACK
 ```
 
 ## Temporal schedule lifecycle
@@ -231,3 +231,9 @@ Checked the [project releases](https://github.com/BatuhanYilmaz26/agentostat/rel
 ## Notification delivery contract
 
 [Projection tests](../tests/unit/test_projection.py) gave four concurrent claimants one lease. They checked stable redelivery, stale acknowledgment, duplicate confirmation, exhaustion, unfinished pages, scope, expiry and erasure. The [PostgreSQL test](../tests/integration/test_review_server.py) resolved a pending item for a locally signed reviewer and blocked the same link after the second ballot. No message left the test process. [Deployment responsibilities](server.md#private-review-notifications) include the console, authoritative access check and receiver.
+
+## Audit backlog and monitoring deployment
+
+The [backlog test](../tests/unit/load_replay.py) observed four pending Temporal activities with both worker slots occupied. During that interval the signed replay endpoint accepted 60 of 144 requests and returned 84 intentional 429 responses at concurrency 12. Successful p95 was 67.6 ms. All four reviews then completed with distinct digests. The same run without the backlog observed 112.1 ms at concurrency 12 and 14.6 ms at concurrency two, with the same status counts. These single local runs exercise bounded progress during a wait. They cannot establish a speedup, CPU isolation or hosted capacity.
+
+[Renderer tests](../tests/unit/test_deployment.py) cover opt-in metrics token mounts for both services without changing network access. They reject a trailing dash in a region that would create an invalid [namespace name](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/). No cluster was contacted.

@@ -8,9 +8,16 @@ from typing import Any
 
 
 def render(
-    mode: str, db: str = "", image: str = "registry.example/org/service@sha256:" + "a" * 64
+    mode: str,
+    db: str = "",
+    image: str = "registry.example/org/service@sha256:" + "a" * 64,
+    *,
+    metrics: bool = False,
+    region: str = "region-a",
 ) -> dict[str, Any]:
-    command = [sys.executable, "-I", "examples/deployment.py", mode, "region-a", image]
+    command = [sys.executable, "-I", "examples/deployment.py", mode, region, image]
+    if metrics:
+        command.append("--metrics")
     if db:
         command.extend(["--db-ip", db])
     output = subprocess.run(command, capture_output=True, check=True)
@@ -44,7 +51,35 @@ class DeploymentTest(unittest.TestCase):
                     self.assertEqual(egress, [])
                     self.assertNotIn("DATABASE_URL", str(pod))
 
+    def test_metrics_does_not_widen_ingress(self) -> None:
+        for mode, ip in (("review", "10.1.1.3"), ("replay", "")):
+            plain = render(mode, ip)
+            spec = render(mode, ip, metrics=True)
+            self.assertEqual(plain["NetworkPolicy"], spec["NetworkPolicy"])
+            self.assertNotIn("METRICS_TOKEN", str(plain))
+            pod = spec["Deployment"]["template"]["spec"]
+            (container,) = pod["containers"]
+            mount = container["volumeMounts"][-1]
+            self.assertTrue(mount["readOnly"])
+            self.assertNotIn("subPath", mount)
+            self.assertEqual(
+                container["env"][-1],
+                dict(name="AGENTOSTAT_METRICS_TOKEN_FILE", value=mount["mountPath"] + "/token"),
+            )
+            volume = pod["volumes"][-1]
+            self.assertEqual(volume["name"], mount["name"])
+            self.assertEqual(
+                volume["secret"],
+                dict(
+                    secretName="agentostat-" + mode + "-metrics",
+                    defaultMode=288,
+                    items=[dict(key="token", path="token")],
+                ),
+            )
+
     def test_bad_targets(self) -> None:
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("replay", region="invalid-")
         for args in (
             ("replay", "", "unversioned"),
             ("review", ""),

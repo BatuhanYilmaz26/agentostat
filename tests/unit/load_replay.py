@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import shutil
 import socket
 import time
 from collections import Counter
@@ -73,3 +75,66 @@ async def run(policy: Path, token: str, region: str, parallel: int, count: int) 
 async def test_loopback_load(tmp_path: Path, concurrency: int) -> None:
     issuer = Issuer(tmp_path / "policy")
     await run(issuer.path, issuer.sign(), "local", concurrency, 144)
+
+
+@pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
+async def test_loopback_during_audit_backlog(tmp_path: Path) -> None:
+    import threading
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from temporalio.client import Client
+
+    from examples.quality_jobs import Job, LocalActivities, QualityWorkflow, worker
+    from quality_engine.replay import load_replay_suite, run_replay_suite
+
+    issuer = Issuer(tmp_path / "policy")
+    src = Path("docs/contracts/candidate.jsonl")
+    digest = run_replay_suite(load_replay_suite(src)).suite_digest[7:]
+    await asyncio.to_thread(shutil.copyfile, src, tmp_path / (digest + ".jsonl"))
+    client = await Client.connect("127.0.0.1:7233")
+    queue = "burst-" + uuid4().hex
+    full = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    started: list[int] = []
+
+    class Blocked(LocalActivities):
+        def execute(self, job: Job, cancelled: threading.Event | None = None) -> str:
+            with lock:
+                started.append(job.seed)
+                if len(started) == 2:
+                    full.set()
+            if not release.wait(20):
+                raise ValueError("Saturation test timed out")
+            return super().execute(job, cancelled)
+
+    actions = Blocked(tmp_path, ("legacy", "build", "fixture"))
+    async with worker(client, queue, actions), asyncio.timeout(40):
+        try:
+            handles = await asyncio.gather(
+                *(
+                    client.start_workflow(
+                        QualityWorkflow.run,
+                        Job("review", digest, seed=i),
+                        task_queue=queue,
+                        id=queue + str(i),
+                        execution_timeout=timedelta(seconds=35),
+                    )
+                    for i in range(4)
+                )
+            )
+            assert await asyncio.to_thread(full.wait, 8)
+            for _ in range(40):
+                descriptions = await asyncio.gather(*(h.describe() for h in handles))
+                if all(len(d.raw_description.pending_activities) == 1 for d in descriptions):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                pytest.fail("No audit backlog observed")
+            await run(issuer.path, issuer.sign(), "local", 12, 144)
+            assert len(started) == 2
+        finally:
+            release.set()
+        results = await asyncio.gather(*(h.result() for h in handles))
+        assert len(set(results)) == 4 and sorted(started) == list(range(4))

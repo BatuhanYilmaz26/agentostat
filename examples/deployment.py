@@ -7,8 +7,12 @@ import re
 from typing import Any
 
 
-def render(mode: str, region: str, image: str, db_ip: str | None = None) -> dict[str, Any]:
-    if mode not in ("review", "replay") or not re.fullmatch("[a-z][a-z0-9-]{0,39}", region):
+def render(
+    mode: str, region: str, image: str, db_ip: str | None = None, *, metrics: bool = False
+) -> dict[str, Any]:
+    if mode not in ("review", "replay") or not re.fullmatch(
+        "[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?", region
+    ):
         raise ValueError("Invalid service or region")
     if not re.fullmatch(r"[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}", image):
         raise ValueError("Use a reviewed registry digest")
@@ -55,6 +59,21 @@ def render(mode: str, region: str, image: str, db_ip: str | None = None) -> dict
             podSelector={"matchLabels": {"k8s-app": "kube-dns"}},
         )
         egress.append(dict(to=[dns], ports=[dict(protocol=p, port=53) for p in ("UDP", "TCP")]))
+    mounts = [dict(name="policy", mountPath="/run/agentostat", readOnly=True)]
+    volumes = [dict(name="policy", secret=dict(secretName=name + "-policy", defaultMode=288))]
+    if metrics:
+        env.append(dict(name="AGENTOSTAT_METRICS_TOKEN_FILE", value="/run/metrics/token"))
+        mounts.append(dict(name="metrics", mountPath="/run/metrics", readOnly=True))
+        volumes.append(
+            dict(
+                name="metrics",
+                secret=dict(
+                    secretName=name + "-metrics",
+                    defaultMode=288,
+                    items=[dict(key="token", path="token")],
+                ),
+            )
+        )
     container = dict(
         name=mode,
         image=image,
@@ -88,7 +107,7 @@ def render(mode: str, region: str, image: str, db_ip: str | None = None) -> dict
             allowPrivilegeEscalation=False,
             capabilities=dict(drop=["ALL"]),
         ),
-        volumeMounts=[dict(name="policy", mountPath="/run/agentostat", readOnly=True)],
+        volumeMounts=mounts,
         readinessProbe=dict(
             httpGet=dict(path="/readyz", port="http"), periodSeconds=5, timeoutSeconds=3
         ),
@@ -111,7 +130,7 @@ def render(mode: str, region: str, image: str, db_ip: str | None = None) -> dict
         ),
         containers=[container],
         terminationGracePeriodSeconds=30,
-        volumes=[dict(name="policy", secret=dict(secretName=name + "-policy", defaultMode=288))],
+        volumes=volumes,
         topologySpreadConstraints=[
             dict(
                 maxSkew=1,
@@ -178,4 +197,5 @@ if __name__ == "__main__":
     parser.add_argument("region")
     parser.add_argument("image")
     parser.add_argument("--db-ip")
+    parser.add_argument("--metrics", action="store_true", help="Mount the separate scraper token")
     print(json.dumps(render(**vars(parser.parse_args())), indent=2))
