@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from examples.plain_python_replay import example
 from quality_engine.identity import Access
 from quality_engine.projection import Projection
+from quality_engine.recovery import Snapshot, recover
 from quality_engine.review import RUBRIC
 from quality_engine.review_server import api, boundary, check_role, migrate, transaction
 from quality_engine.service import Principal
@@ -48,9 +49,13 @@ async def test_isolation(tmp_path: Path) -> None:
         finally:
             await owner.close()
         dsn = f"postgresql://{role}:{password}@127.0.0.1:5432/{name}"
-        await exercise(tmp_path, dsn)
+        before = await exercise(tmp_path, dsn)
         if project := os.getenv("AGENTOSTAT_RESTORE_PROJECT"):
+            assert before
+            p = Principal(("demo", "local", "test"), "local", frozenset())
+            journal = Snapshot.read(Projection(tmp_path / "analytics.db", boundary(p)))
             await restore_drill(admin, name, dsn, project)
+            await restore_drill(admin, name, dsn, project, before, journal)
     finally:
         if db_created:
             await admin.execute(f"DROP DATABASE {name}")
@@ -59,7 +64,8 @@ async def test_isolation(tmp_path: Path) -> None:
         await admin.close()
 
 
-async def exercise(tmp_path: Path, dsn: str) -> None:
+async def exercise(tmp_path: Path, dsn: str) -> bytes | None:
+    snapshot = None
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = (
         key.public_key()
@@ -261,6 +267,8 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
             await pool.execute("INSERT INTO agentostat.reviews VALUES('wrong','wrong',null)")
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await pool.execute("DELETE FROM agentostat.changes")
+        if project := os.getenv("AGENTOSTAT_RESTORE_PROJECT"):
+            snapshot = await asyncio.to_thread(dump, project, dsn.rsplit("/", 1)[1])
         for _ in range(2):
             assert (await c.post("erase", json=ref)).json()["erased"]
         assert (await c.post("submit", json=case)).status_code == 410
@@ -272,8 +280,41 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         assert len(tail) == 1 and tail[0]["action"] == "erase"
         assert (await c.post("submit", json=example(run="survivor"))).status_code == 200
 
+    return snapshot
 
-async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
+
+def dump(project: str, name: str) -> bytes:
+    import subprocess
+
+    return subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-p",
+            project,
+            "exec",
+            "-T",
+            "postgres",
+            "pg_dump",
+            "-U",
+            "agentostat",
+            "-Fc",
+            name,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
+async def restore_drill(
+    admin: Any,
+    name: str,
+    dsn: str,
+    project: str,
+    before: bytes | None = None,
+    journal: Snapshot | None = None,
+) -> None:
     """Dump to memory, restore into another disposable DB and verify deletion safety."""
     import subprocess
 
@@ -283,12 +324,7 @@ async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
     try:
 
         def restore() -> None:
-            snapshot = subprocess.run(
-                [*cmd, "pg_dump", "-U", "agentostat", "-Fc", name],
-                capture_output=True,
-                check=True,
-                timeout=30,
-            ).stdout
+            snapshot = before or dump(project, name)
             subprocess.run(
                 [
                     *cmd,
@@ -310,6 +346,40 @@ async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
             dsn.rsplit("/", 1)[0] + "/" + target, min_size=1, max_size=1, init=check_role
         ) as pool:
             p = Principal(("demo", "local", "test"), "local", frozenset())
+            if journal:
+
+                async def repair(apply: bool = False) -> int:
+                    return await recover(
+                        pool, p, journal, checkpoint=journal.digest, database=target, apply=apply
+                    )
+
+                with pytest.raises(ValueError, match="Untrusted"):
+                    await recover(pool, p, journal, checkpoint="wrong", database=target, apply=True)
+                with pytest.raises(ValueError, match="Wrong restore"):
+                    await recover(
+                        pool, p, journal, checkpoint=journal.digest, database=name, apply=True
+                    )
+                position, item, action, fp, created = journal.history[-1]
+                for invalid in [
+                    (position, item, "review", fp, created),
+                    (position, item, action, fp, None),
+                    (position, item, action, "wrong", created),
+                ]:
+                    broken = Snapshot(journal.scope, (*journal.history[:-1], invalid))
+                    with pytest.raises(ValueError):
+                        await recover(
+                            pool, p, broken, checkpoint=broken.digest, database=target, apply=True
+                        )
+                assert await repair() == 1
+                async with transaction(pool, p) as conn:
+                    assert (
+                        await conn.fetchval(
+                            "SELECT count(*) FROM agentostat.reviews WHERE state IS NOT NULL"
+                        )
+                        == 1
+                    )
+                assert await repair(True) == 1
+                assert await repair(True) == 0
             async with transaction(pool, p) as conn:
                 assert (
                     await conn.fetchval(
@@ -317,13 +387,12 @@ async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
                     )
                     == 1
                 )
-                assert (
-                    await conn.fetchval(
-                        "SELECT count(*) FROM agentostat.reviews WHERE state IS NOT NULL"
-                    )
-                    == 1
+                assert await conn.fetchval(
+                    "SELECT count(*) FROM agentostat.reviews WHERE state IS NOT NULL"
+                ) == (0 if before else 1)
+                assert await conn.fetchval("SELECT count(*) FROM agentostat.changes") == (
+                    4 if before else 5
                 )
-                assert await conn.fetchval("SELECT count(*) FROM agentostat.changes") == 5
                 assert await conn.fetchval("SELECT count(*) FROM agentostat.rollouts") == 5
                 assert (
                     await conn.fetchval(

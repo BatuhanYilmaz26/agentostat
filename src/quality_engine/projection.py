@@ -48,6 +48,8 @@ class Projection:
             CREATE TABLE IF NOT EXISTS journal(
               scope TEXT,position INTEGER,item TEXT,action TEXT,fingerprint TEXT,
               PRIMARY KEY(scope,position));
+            CREATE TABLE IF NOT EXISTS erasure_time(
+              scope TEXT,position INTEGER,created TEXT,PRIMARY KEY(scope,position));
             CREATE TABLE IF NOT EXISTS counts(
               scope TEXT,item TEXT,votes INTEGER,PRIMARY KEY(scope,item));
             """)
@@ -119,6 +121,11 @@ class Projection:
                     )
                     if db.execute(update, key).rowcount != 1:
                         raise ValueError("Invalid lifecycle")
+                if event.action == "erase":
+                    db.execute(
+                        "INSERT INTO erasure_time VALUES(?,?,?)",
+                        (self.boundary, point, event.created),
+                    )
                 db.execute(
                     "INSERT INTO journal VALUES(?,?,?,?,?)",
                     (self.boundary, point, event.item, event.action, fingerprint),

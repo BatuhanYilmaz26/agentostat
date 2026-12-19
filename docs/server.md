@@ -91,3 +91,22 @@ Use separate nomination, human review and release subjects. Issue only their res
 Set minimum_exposure in the mounted policy to the reviewed positive integer threshold. No advancement is possible without it, healthy true, zero hard failures and fresh measurement evidence at each stage. The initial measurement covers preflight evaluation. Subsequent measurements cover the preceding stage. Use [the database integration test](../tests/integration/test_review_server.py) for exact requests. Reinspect after any ambiguous response. Revoke a grant by removing the reviewer permission or revoking the approval token ID through expiry. Record rollback for permanent closure. Ensure the host independently stops traffic and restores the baseline.
 
 This ledger records assertions from authenticated operators. It cannot verify a person's decisions, execute a canary, replace policy or route traffic. Treat incomplete measurements, missing approval and lost connectivity as release blockers.
+
+## Restore an older backup without resurrecting erased reviews
+
+Use the [recovery command](../src/quality_engine/recovery.py) only against a quarantined copy with all application clients disconnected. Protect the independent reporting database and its checkpoints separately from the primary database. Run the first command on the reporting host after verifying that its cursor matches the authoritative high-water mark. Archive the resulting checkpoint and through position in a trusted, access-controlled record outside both stores.
+
+```powershell
+python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environment
+```
+
+On recovery, obtain that independently saved checkpoint. Never generate a new trusted value from the copy being checked. If there are later acknowledged deletions or the original reporting consumer had gaps, keep the restored database closed and recover from the primary transaction log. Inject AGENTOSTAT_RESTORE_URL for the isolated target with the unprivileged application login. Confirm the host address and database name independently. Run the dry check before applying.
+
+```powershell
+python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environment --checkpoint $env:TRUSTED_CHECKPOINT --database isolated_restore
+python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environment --checkpoint $env:TRUSTED_CHECKPOINT --database isolated_restore --apply
+```
+
+Repeat the dry check and require zero outstanding deletions. The utility checks a single partition's history and tombstones. Only a suffix of erasures with their original timestamps and matching generated positions is recoverable. An older projection missing timestamps, unexpected activity, divergence, sequence gaps or more than 100,000 events requires database-level recovery. PostgreSQL sequences can advance even after rollback. Discard a failed recovery copy and start from a fresh restore. Do not retry by changing sequence values.
+
+Before opening traffic verify all partitions against an independent inventory, invalidate stale release grants, reconcile ballots, downstream exports and retention obligations, and repeat isolation tests. This procedure does not restore lost votes, reauthorize a release or erase backups held elsewhere.
