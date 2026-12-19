@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import asyncpg
@@ -45,7 +46,10 @@ async def test_isolation(tmp_path: Path) -> None:
                 await check_role(owner)
         finally:
             await owner.close()
-        await exercise(tmp_path, f"postgresql://{role}:{password}@127.0.0.1:5432/{name}")
+        dsn = f"postgresql://{role}:{password}@127.0.0.1:5432/{name}"
+        await exercise(tmp_path, dsn)
+        if project := os.getenv("AGENTOSTAT_RESTORE_PROJECT"):
+            await restore_drill(admin, name, dsn, project)
     finally:
         if db_created:
             await admin.execute(f"DROP DATABASE {name}")
@@ -175,3 +179,66 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         assert (await c.post("submit", json=case)).status_code == 410
         tail = (await c.post("export", json=cursor)).json()["changes"]
         assert len(tail) == 1 and tail[0]["action"] == "erase"
+        assert (await c.post("submit", json=example(run="survivor"))).status_code == 200
+
+
+async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
+    """Dump to memory, restore into another disposable DB and verify deletion safety."""
+    import subprocess
+
+    target = "restore_" + uuid4().hex
+    cmd = ["docker", "compose", "-p", project, "exec", "-T", "postgres"]
+    await admin.execute(f"CREATE DATABASE {target}")
+    try:
+
+        def restore() -> None:
+            snapshot = subprocess.run(
+                [*cmd, "pg_dump", "-U", "agentostat", "-Fc", name],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            ).stdout
+            subprocess.run(
+                [
+                    *cmd,
+                    "pg_restore",
+                    "-U",
+                    "agentostat",
+                    "-d",
+                    target,
+                    "--exit-on-error",
+                    "--single-transaction",
+                ],
+                input=snapshot,
+                check=True,
+                timeout=30,
+            )
+
+        await asyncio.to_thread(restore)
+        async with asyncpg.create_pool(
+            dsn.rsplit("/", 1)[0] + "/" + target, min_size=1, max_size=1, init=check_role
+        ) as pool:
+            p = Principal(("demo", "local", "test"), "local", frozenset())
+            async with transaction(pool, p) as conn:
+                assert (
+                    await conn.fetchval(
+                        "SELECT count(*) FROM agentostat.reviews WHERE state IS NULL"
+                    )
+                    == 1
+                )
+                assert (
+                    await conn.fetchval(
+                        "SELECT count(*) FROM agentostat.reviews WHERE state IS NOT NULL"
+                    )
+                    == 1
+                )
+                assert await conn.fetchval("SELECT count(*) FROM agentostat.changes") == 5
+                assert (
+                    await conn.fetchval(
+                        "SELECT count(*) FROM agentostat.changes WHERE action='erase'"
+                    )
+                    == 1
+                )
+            assert await pool.fetchval("SELECT count(*) FROM agentostat.reviews") == 0
+    finally:
+        await admin.execute(f"DROP DATABASE {target}")

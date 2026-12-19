@@ -123,3 +123,31 @@ The separate CX lab advisory remains open.
 ## PostgreSQL review
 
 [Integration test](../tests/integration/test_review_server.py) used a fresh database and non-owner login in the local Compose stack. Verified concurrent duplicate delivery, changed evidence, blinded independent ballots, conflict, denial to a different tenant, reconnect, single-session reuse, direct SQL without scope, owner rejection, tombstones and cursor delivery. This is a local database with ephemeral signing keys. No hosted database, external reviewers or downstream deletion were exercised.
+
+## Recovery and burst checks
+
+In the disposable Compose project the [database drill](../tests/integration/test_review_server.py)
+streamed a custom-format pg_dump into pg_restore in a second database. The restored
+login saw one surviving review, one tombstone and five changes, including one erasure.
+No rows were visible outside the scoped transaction. This snapshot was taken after
+erasure. Older backups still require an independent deletion journal before serving.
+
+The [loopback load test](../tests/unit/load_replay.py) used one ephemeral signed client,
+a synthetic tool case and a fresh Uvicorn process configuration per run. Of 144 calls
+in each run, 60 succeeded and 84 returned 429. Success p95 was 12.9 ms at concurrency
+two and 69.3 ms at twelve. Fixed-window timing and machine load affect the counts.
+These are local observations with intentional throttling, no TLS or regional network.
+They do not establish a production latency or availability objective.
+
+Use only a disposable stack with the repository's Compose configuration on loopback.
+Set the actual Compose project name to enable the extra restore step. This creates
+and removes temporary databases and a role and requires a local Docker CLI.
+
+```powershell
+$env:AGENTOSTAT_LOCAL_STACK = "1"
+$env:AGENTOSTAT_RESTORE_PROJECT = "YOUR_DISPOSABLE_PROJECT"
+uv run --offline --no-sync python -m pytest -q tests/integration/test_review_server.py
+Remove-Item Env:AGENTOSTAT_RESTORE_PROJECT
+Remove-Item Env:AGENTOSTAT_LOCAL_STACK
+uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
+```
