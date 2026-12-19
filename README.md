@@ -197,6 +197,8 @@ The replay CLI produces JSON and JUnit reports and Markdown comparisons. Hosted 
 
 ## Sharing a reproducer
 
+[Contribution guide](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Changes and compatibility](CHANGELOG.md)
+
 Use synthetic examples in issues and pull requests. Replace real identifiers, prompts, tool arguments and provider responses with minimal fixtures. Keep credentials, raw traces and environment files out of the repository. The example database password and gateway key are for the isolated loopback lab only.
 
 ## License

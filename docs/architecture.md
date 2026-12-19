@@ -10,9 +10,9 @@ Build the first public release around **turning one observed failure into a port
 
 ## Implemented boundaries
 
-- The [offline gate](../examples/acceptance.py) produces replay and comparison artifacts without provider access. The evaluation dependencies remain in the checkout. The wheel has one optional server extra.
+- The [offline gate](../examples/acceptance.py) produces replay and comparison artifacts without provider access. The replay engine checks builds, tool receipts, citations, [synthetic invoices and delegated scope](evaluation.md#invoice-and-delegation-replay). The evaluation dependencies remain in the checkout. The wheel has one optional server extra.
 - The [replay service](server.md) authenticates a short-lived access token and checks the requested partition against mounted operator policy. The separate review service stores outcomes and nine evidence-linked marks per reviewer in PostgreSQL. Append-only release receipts bind a proposed change, baseline and evaluation. Only a host can execute a change.
-- The [reporting consumer](../src/quality_engine/projection.py) applies paged changes, deduplicates redelivery and carries erasure into a second store. The host still owns transcript access, export completeness and deletion at every other sink.
+- The [reporting consumer](../src/quality_engine/projection.py) applies paged changes, deduplicates redelivery and carries erasure into a second store. A [notification queue](server.md#private-review-notifications) requires a recent complete projection and a scoped reviewer. The host still owns transcript access, export completeness and deletion at every other sink.
 - [Scheduled jobs](schedules.md) operate on digest-checked synthetic files. [Cloud probes](cloud-sandbox.md) and [regional manifests](deployment.md) have separate authorization and verification steps. None are required for an offline comparison.
 
 ## Adoption paths
@@ -97,7 +97,10 @@ Use [OpenTelemetry GenAI](https://github.com/open-telemetry/semantic-conventions
 | `quality_engine.providers` | Bedrock text and assessment, Raven binary review. Separate embedding and reranking ports remain proposed | Trust decisions about principal or ownership |
 | `quality_engine.decision_plane` | FastAPI gates, optional gateway deployment allowlist, bounded provider requests and typed fallback. Authenticated policy lookup remains a host duty | Temporal, long-running evaluation and business mutations |
 | `quality_engine.telemetry` | Normalize spans and retrieve immutable artifacts | Treating trace tags as verified identity |
-| `evaluation`, `review`, `drafts`, `optimizer` | Generate sandbox cases, audit and diagnose, propose improvements | Direct deployment rights |
+| `evaluation`, `synthesis`, `review`, `field`, `drafts`, `optimizer` | Generate sandbox cases, audit and diagnose, propose improvements | Direct deployment rights |
+| `identity`, `review_server`, `rollout` | Verify operator grants, enforce scoped ballots and record staged releases | Customer identity issuance and traffic changes |
+| `projection`, `notifications`, `recovery` | Apply change pages, lease review notices and reconcile deletions | Sending messages, host console and full disaster recovery |
+| `metrics` | Authenticated bounded process counters and histograms | Cross-process service objectives |
 | `service`, `archive` | Host-authenticated HTTP replay and separate synthetic evidence store | External identity issuance or customer storage |
 | `examples/quality_jobs.py` | Temporal worker, schedules, bounded retries and local results | Raw transcripts in workflow history |
 | `examples/` | Host-specific wiring including LangGraph, typed model calls and MCP | Imports from examples into core |

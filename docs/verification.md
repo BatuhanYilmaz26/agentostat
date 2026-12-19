@@ -2,14 +2,18 @@
 
 ## 19 December 2026 · release readiness
 
+At [ca476ae](https://github.com/BatuhanYilmaz26/agentostat/commit/ca476ae34dd46fb844356073ddab6acc14b38057), 149 tests passed with all eight local stack checks enabled, including the disposable PostgreSQL restore. Two subtests also passed. FastAPI emitted one OpenTelemetry deprecation warning. The three burst tests ran separately. The frozen audit found no listed findings in 41 server dependencies and four unresolved advisories in the isolated CX group across the 126-package lock. GitHub recognized the MIT license. No index upload, identity-provider setup, external messages, paid inference or hosted deployment occurred.
+
+See [release changes and compatibility](../CHANGELOG.md), [contributing](../CONTRIBUTING.md) and [security reporting](../SECURITY.md). The [public link check](../tests/check_public.py) checks relative inline Markdown targets in the Git index. External sites and section anchors need separate review.
+
 The [one-command test](../examples/acceptance.py) writes synthetic evidence, baseline and candidate JUnit reports, a Markdown comparison, trace verdicts, retrieval diagnostics, optimization results and file hashes. Its test rechecks every output digest and refuses directory reuse. No paid inference or account configuration is needed.
 
 | Area | Verified scope | Outstanding acceptance |
 | --- | --- | --- |
-| 6.0e, P6 | Clean [65423c8](https://github.com/BatuhanYilmaz26/agentostat/commit/65423c84096085b111d4a4941e3f7e1099dea2a6) archive and rebuilt wheel matched. Server imports and console entry points passed. The [temporary install](#installed-wheel-check) also tested the generated launcher. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50505584719) runs file, deployment, syntax and dependency checks | Fresh dependency installs across the full runtime matrix, clean release environment, registry access, signing and publication. Keep the affected CX group isolated |
-| 6.1–3, 7.1–4 | Synthetic causal spans, balance oracle, sampling, blinded votes, disagreement and missing evidence | Independent data, calibrated limits, measurement of false merges and actual reviewer operations |
-| 8.2, 9.1–3 | Scheduled triggers and replay, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, SDK upgrades, model reflection, authentic reviewer decisions and measured canary/rollback |
-| P1–P5 | Signed tokens, forced row security, recovery, change feed, bounded service and one-shot probes | External issuer, production host and effect reconciliation, multi-partition recovery, retention, regional objectives and provider verification |
+| 6.0e, P6 | Clean [90feb8b](https://github.com/BatuhanYilmaz26/agentostat/commit/90feb8bd8a89d3f022e2892a22d472b421308946) MIT wheel and rebuild from source matched. Server imports and console entry points passed. The [temporary install](#installed-wheel-check) also tested the generated launcher. [GitHub](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50540870833) runs file, deployment, syntax and dependency checks | Full runtime tests with fresh dependencies across Python versions, clean release environment, registry access, signing and publication. Keep the affected CX group isolated |
+| 6.1–3, 7.1–4 | Synthetic causal spans, four rankers, transfer search, typed extraction, delegated scope, calibration bins and stratified audit | Independent data, calibrated limits, expert assessment of false merges and actual reviewer operations |
+| 8.2, 9.1–3 | Replay of a prior workflow, in-flight cancellation, duplicate harvesting controls, deterministic GEPA comparison, scoped stage ledger and rollback receipt | Long-running cadence, SDK upgrades, model reflection, authentic reviewer decisions and measured canary/rollback |
+| P1–P5 | Signed tokens, forced row security, scoped synthetic dispatch, expiry, pre-erasure restoration, metrics and bounded services | External issuer, production host and effect reconciliation, multi-partition recovery, retention, regional objectives and provider verification |
 | 9.4a–i | See [integration matrix](enterprise-integrations.md) for executable paths | Cloud, cluster, live observability, authenticated delegation, enterprise search, warehouse and notification acceptance depend on specific hosts |
 
 Detailed results for the current additions follow the earlier checkpoints below. The full Docker-enabled suite is run separately from GitHub Actions. A green hosted workflow alone does not establish server, database or provider acceptance.
@@ -121,7 +125,7 @@ Hatchling backend, locked runtime and uv already available. Use a new directory 
 time. This checks exact archive membership, byte-identical wheel reconstruction from
 the sdist, two isolated CLI replays with existing dependencies, and a locked server
 CycloneDX inventory. The manifest records dirty state, revision and file hashes.
-It does not install dependencies, sign or upload anything. Reject dirty builds.
+Pass `--install-check` only after reviewing the candidate and its dependencies. The optional step installs the hash-checked local wheel in a temporary environment and exercises the generated CLI. It borrows existing third-party packages. Neither mode publishes, signs or installs dependencies. Reject dirty builds.
 The checkout-only CX, RAG and checks groups are absent from wheel extras. The server
 audit covered 41 packages with no reported advisories at the time of this check.
 The separate CX lab advisory remains open.
