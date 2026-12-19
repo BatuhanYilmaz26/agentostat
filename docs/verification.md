@@ -241,3 +241,7 @@ The [backlog test](../tests/unit/load_replay.py) observed four pending Temporal 
 ## Synthetic invoice and delegation cases
 
 The [workload tests](../tests/unit/test_business.py) exercise JSONL and OTLP parity, document changes, strict amount types, calendar validation, scoped permissions, cancellation, duplicate uses, expiry, missing evidence and mixed revisions. The [walkthrough](../examples/acceptance.py) blocks a tenfold invoice error and a new write permission, then counts two fixes. This tests deterministic receipt checks with independent fixture values. No OCR engine, remote delegate or production grant was used.
+
+## Synthetic host interruption drill
+
+[Host tests](../tests/unit/test_host_boundary.py) used the same operation across two environments, rejected cross-partition actions, persisted revocation, simulated interruption before dispatch and after commit, fenced stale recovery and rejected altered receipt amounts. Legacy and mismatched stores were refused. The existing twelve-caller retry test still checks the committed total. See [recovery constraints](production.md#synthetic-host-recovery).

@@ -37,8 +37,8 @@ async def test_authentication_and_scope() -> None:
 
 
 def test_recovery_and_concurrent_delivery(tmp_path: Path) -> None:
-    sandbox = Sandbox(tmp_path)
-    intent = Intent("demo", "reserve", "owner", 1500, "USD", "v1")
+    sandbox = Sandbox(tmp_path, partition=("demo", "billing", "test"))
+    intent = Intent("demo", "reserve", "owner", 1500, "USD", "v1", "billing", "test")
     sandbox.approve(intent, reviewer="reviewer", digest=intent.digest, expires=10)
     with pytest.raises(ValueError):
         sandbox.dispatch(intent, now=10, current_revision="v1", authorized=True)
@@ -52,11 +52,13 @@ def test_recovery_and_concurrent_delivery(tmp_path: Path) -> None:
         sandbox.dispatch(
             intent, now=1, current_revision="v1", authorized=True, crash_after_commit=True
         )
-    restored = Sandbox(tmp_path)
+    restored = Sandbox(tmp_path, partition=("demo", "billing", "test"))
     with pytest.raises(ValueError, match="Reconciliation"):
         restored.dispatch(intent, now=2, current_revision="v1", authorized=True)
     with pytest.raises(ValueError, match="Stale"):
         restored.reconcile(intent, fence=9)
+    with pytest.raises(ValueError, match="committed"):
+        restored.requeue_absent(intent, fence=1)
     receipt = restored.reconcile(intent, fence=1)
     assert restored.dispatch(intent, now=3, current_revision="v1", authorized=True) == receipt
     second = replace(intent, operation="other")
@@ -74,3 +76,56 @@ def test_recovery_and_concurrent_delivery(tmp_path: Path) -> None:
     assert len(results - {""}) == 1
     with transaction(restored.effects) as db:
         assert db.execute("SELECT COUNT(*),SUM(amount) FROM effects").fetchone() == (2, 3000)
+
+
+def test_partition_revocation_and_interrupted_dispatch(tmp_path: Path) -> None:
+    first = Intent("demo", "reserve", "owner", 1500, "USD", "v1", "billing", "test")
+    other = replace(first, environment="qa")
+    a = Sandbox(tmp_path, partition=first.partition)
+    b = Sandbox(tmp_path, partition=other.partition)
+    for store, intent in [(a, first), (b, other)]:
+        store.approve(intent, reviewer="human", digest=intent.digest, expires=20)
+    assert other.key != first.key
+    with pytest.raises(PermissionError):
+        b.dispatch(first, now=1, current_revision="v1", authorized=True)
+    with pytest.raises(PermissionError):
+        a.revoke(other)
+    a.revoke(first)
+    a.revoke(first)
+    with pytest.raises(ValueError):
+        a.approve(first, reviewer="human", digest=first.digest, expires=20)
+    with pytest.raises(ValueError):
+        a.dispatch(first, now=1, current_revision="v1", authorized=True)
+    with pytest.raises(InterruptedError):
+        b.dispatch(other, now=1, current_revision="v1", authorized=True, crash_before_commit=True)
+    b = Sandbox(tmp_path, partition=other.partition)
+    with pytest.raises(ValueError):
+        b.requeue_absent(other, fence=42)
+    b.requeue_absent(other, fence=1)
+    with pytest.raises(ValueError):
+        b.dispatch(other, now=1, current_revision="v2", authorized=True)
+    with pytest.raises(InterruptedError):
+        b.dispatch(other, now=2, current_revision="v1", authorized=True, crash_after_commit=True)
+    with pytest.raises(ValueError, match="Stale"):
+        b.reconcile(other, fence=1)
+    with transaction(b.effects) as db:
+        assert db.execute("SELECT COUNT(*) FROM effects").fetchone() == (1,)
+        db.execute("UPDATE effects SET amount=9999")
+    with pytest.raises(ValueError, match="Unknown"):
+        b.reconcile(other, fence=2)
+
+
+def test_refuse_unscoped_legacy_store(tmp_path: Path) -> None:
+    with transaction(tmp_path / "intents.sqlite3") as db:
+        db.execute("CREATE TABLE outbox(id TEXT)")
+    with pytest.raises(ValueError, match="legacy"):
+        Sandbox(tmp_path, partition=("demo", "billing", "test"))
+
+
+def test_mismatched_store_pair(tmp_path: Path) -> None:
+    scope = ("demo", "billing", "test")
+    sandbox = Sandbox(tmp_path, partition=scope)
+    with transaction(sandbox.effects) as db:
+        db.execute("UPDATE pairing SET id='other'")
+    with pytest.raises(ValueError, match="Unpaired"):
+        Sandbox(tmp_path, partition=scope)

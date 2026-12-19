@@ -121,3 +121,12 @@ In the [draft example](../examples/draft_review.py), the [archive](../src/qualit
 Stop older writers and retain a backup before first use with existing data. The first open [adds a nullable deadline](https://www.sqlite.org/lang_altertable.html) to the local SQLite table. Historical rows and synthetic fixtures without a deadline remain available until explicitly erased. For expiring runs pass the host policy's absolute Unix second as `expires_at` on every identical `put` retry. Use a trustworthy clock. Reads exclude expired content and rollups count it as erased at query time.
 
 Schedule `archive.purge_expired(limit=100)` per partition. Each call returns the number of bodies cleared. Repeat until zero and alert on backlog. A tombstone retains the run ID, digest, deadline and offset to prevent resurrection. A rollup is insufficient proof of physical deletion. Verify the cleanup count separately. [SQLite secure deletion](https://www.sqlite.org/pragma.html#pragma_secure_delete) cannot clear external copies, backups or other stores. Restrict file access to the authorized operator.
+
+## Synthetic host recovery
+
+The [recovery example](../examples/durable_sandbox.py) now requires an explicit tenant, project and environment on both the trusted Sandbox instance and every intent. The stable operation key includes all three. Version 2 uses paired SQLite stores. Start a fresh synthetic directory or reconcile any old work under the previous version before switching. Never infer the project or environment from old rows. The pair marker detects mismatched stores on open. It cannot detect two stale backups of the same pair.
+
+- Revoke a ready approval before dispatch. Duplicate revocation is harmless. A dispatch already in progress requires reconciliation.
+- For a stopped worker in sending state, look up the exact operation. When the effect is present, reconcile only the correct amount, intent digest, receipt and current fence.
+- In this local example, requeue_absent takes both write locks, proves the effect absent and resets only the current sending attempt. The next dispatch must check the grant, expiry and resource revision again.
+- A remote timeout or eventually consistent read cannot prove absence. Keep the operation frozen until the authoritative provider can reconcile it. A remote connector needs its own idempotency, fencing, authentication and authorization at commit.
