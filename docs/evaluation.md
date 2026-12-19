@@ -142,3 +142,9 @@ The [synthetic producer](../examples/business_replay.py) emits two JSONL cases. 
 Bind each claim and optional cancellation to the source with parent_event_id. Provide timezone-aware event_time for grant and use. The sequence defines cancellation order. Pin agent, policy and schema version and carry the same revisions on every event. Missing evidence is inconclusive. Use synthetic data only. Real invoice contents, authorization, caller authentication and revocation enforcement stay with the host. An invoice oracle must be independent of the extraction result.
 
 These additive payloads use replay/v1 and grader replay-engine/0.1.3. Recompute both reports with the same grader before comparison. Older readers cannot consume the two new workload kinds. OTLP input still requires the explicit application projection.
+
+## Reading the calibration example
+
+Open the calibration section of the [walkthrough](../examples/acceptance.py) summary. The binary example uses hand-authored probabilities. The [report](../src/quality_engine/evaluation.py) selects a temperature by log loss on fit families only. The validation comparison retains the raw baseline unless both Brier score and log loss improve. No release decision or runtime policy is changed.
+
+The [reliability table](https://scikit-learn.org/stable/modules/calibration.html) groups validation cases into ten equal-width intervals. Each includes the lower edge and excludes the upper edge except that the last includes 1. Each row gives the count, mean predicted probability and observed fraction of positives. Empty rates are null. The log calculation floors probabilities at 1e-12. The agreement matrix indexes first label by row and second by column, false before true. Unpaired labels are counted and scored. Disputed pairs appear in the matrix and are excluded from scoring. The sample digest covers both sets in order. Never infer deployment readiness from these small synthetic counts.

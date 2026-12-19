@@ -1,6 +1,13 @@
 import pytest
 
-from quality_engine.evaluation import EvidenceCase, Goal, Label, calibrate, freeze
+from quality_engine.evaluation import (
+    EvidenceCase,
+    Goal,
+    Label,
+    calibrate,
+    calibration_report,
+    freeze,
+)
 
 
 def test_sandbox_oracle() -> None:
@@ -41,3 +48,54 @@ def test_calibration() -> None:
     assert result["scaled_brier"] < result["raw_brier"] and result["disputed"] == 1
     with pytest.raises(ValueError):
         calibrate(fit, fit)
+
+
+def test_reliability_reports_include_empty_bins_and_disputed_counts() -> None:
+    from typing import Any
+
+    fit = [Label("a", 0.9, False), Label("b", 0.1, True)]
+    labels = [
+        Label("c", 1.0, True, True),
+        Label("d", 0.0, False, False),
+        Label("e", 0.6, False, True),
+        Label("f", 0.5, True),
+    ]
+    result: dict[str, Any] = calibration_report(fit, labels)
+    assert result["comparison"] == "raw"
+    assert result["validation"] == dict(
+        total=4, paired=3, scored=3, unpaired=1, matrix=[[1, 1], [0, 1]], agreement=2 / 3
+    )
+    assert result["fit"]["agreement"] is None
+    for key in ("raw", "scaled"):
+        assert len(result[key]) == 10
+        assert sum(b["count"] for b in result[key]) == 3
+    assert result["raw"][0]["observed"] == 0 and result["raw"][-1]["observed"] == 1
+    assert result["raw"][5]["mean_probability"] == 0.5
+    assert result["raw"][2]["observed"] is None
+    assert calibration_report(fit, [Label("c", 0.9, False)])["comparison"] == "scaled"
+    for row in [
+        Label(" A ", 0.7, True),
+        Label("c", True, True),
+        Label("c", float("nan"), False),
+        Label("c", 0.5, False, True),
+    ]:
+        with pytest.raises(ValueError):
+            calibration_report(fit, [row])
+
+
+def test_versioned_source_families() -> None:
+    cases = [
+        EvidenceCase("a", "development", frozenset({"policy@v1"})),
+        EvidenceCase("b", "calibration", frozenset({"b@v1"})),
+        EvidenceCase("c", "validation", frozenset({"c@v1"})),
+    ]
+    for bad in [
+        EvidenceCase("d", "test", frozenset({"POLICY@v2"})),
+        EvidenceCase(" A ", "test", frozenset()),
+        EvidenceCase("d", "test", frozenset({"draft"})),
+        EvidenceCase("d", "test", frozenset({"doc@v1"}), frozenset({"doc@v1"})),
+    ]:
+        with pytest.raises(ValueError):
+            freeze([*cases, bad])
+    with pytest.raises(ValueError):
+        Goal("demo", 5000, 2000, 1).synthesize(True)

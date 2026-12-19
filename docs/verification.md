@@ -245,3 +245,7 @@ The [workload tests](../tests/unit/test_business.py) exercise JSONL and OTLP par
 ## Synthetic host interruption drill
 
 [Host tests](../tests/unit/test_host_boundary.py) used the same operation across two environments, rejected cross-partition actions, persisted revocation, simulated interruption before dispatch and after commit, fenced stale recovery and rejected altered receipt amounts. Legacy and mismatched stores were refused. The existing twelve-caller retry test still checks the committed total. See [recovery constraints](production.md#synthetic-host-recovery).
+
+## Evaluation accounting
+
+The [calibration tests](../tests/unit/test_evaluation.py) check exact zero and one, a bin edge, null empty rates, a disputed vote, a missing second label, the raw fallback and the scaled comparison. They reject invalid probabilities, wholly disputed validation, relabeled families, unversioned documents and reused source lineages. The offline summary includes all six synthetic ledger outcomes and the fit and validation counts.

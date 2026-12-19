@@ -13,6 +13,7 @@ from examples.business_replay import example
 from examples.draft_review import demonstrate
 from examples.evaluate import evaluate
 from examples.optimizer_benchmark import benchmark, fixture
+from quality_engine.evaluation import Goal, Label, calibration_report
 from quality_engine.replay.cli import main as replay
 
 
@@ -105,6 +106,17 @@ def walkthrough(root: Path) -> dict[str, Any]:
         for r in retrieval.values()
     ):
         raise RuntimeError("Unexpected retrieval regression")
+    calibration = calibration_report(
+        [Label("fit_a", 0.85, False), Label("fit_b", 0.15, True)],
+        [
+            Label("v_a", 0.9, False, False),
+            Label("v_b", 0.1, True, True),
+            Label("v_c", 0.5, True, False),
+        ],
+    )
+    ledger = Goal("demo", 5000, 2000, 1).synthesize()
+    if ledger["duplicate_effect"] != "wrong_terminal_state" or ledger["retry"] != "accepted":
+        raise RuntimeError("Unexpected sandbox result")
     search = benchmark(root / "search", fixture())
     if search["state"] != "draft":
         raise RuntimeError("Candidate blocked")
@@ -118,6 +130,8 @@ def walkthrough(root: Path) -> dict[str, Any]:
         spans=spans,
         retrieval=retrieval,
         optimizer=search,
+        calibration=calibration,
+        ledger=ledger,
         files={
             f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
             for f in sorted(root.rglob("*"))

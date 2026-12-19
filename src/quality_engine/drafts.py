@@ -2,13 +2,13 @@
 
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+from quality_engine.evaluation import normalized_key
 from quality_engine.replay import canonical_digest, run_replay_suite
 from quality_engine.review import Review
 from quality_engine.schemas.replay import ReplayEnvelope
@@ -60,10 +60,6 @@ class HarvestLedger:
                 [(source, fingerprint, "source"), (replay, fingerprint, "replay")],
             )
             return True
-
-
-def normalized_key(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
 def harvest(

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
-from quality_engine.drafts import Trial, normalized_key, validate_trials
+from quality_engine.drafts import Trial, validate_trials
+from quality_engine.evaluation import normalized_key
 
 
 @dataclass(frozen=True)

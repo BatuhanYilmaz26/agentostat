@@ -13,6 +13,8 @@ def test_acceptance(tmp_path: Path) -> None:
     assert summary["scope"] == "offline"
     assert summary["optimizer"]["state"] == "draft"
     assert summary["candidate_exit"] == 0 and summary["baseline_exit"] == 1
+    assert summary["calibration"]["validation"]["scored"] == 2
+    assert summary["ledger"]["missing_approval"] == "grant"
     saved = json.loads((output / "summary.json").read_text())
     for name, value in saved["files"].items():
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == value
