@@ -153,7 +153,10 @@ class DecisionClient:
         api_key: str,
         timeout_seconds: float = 0.4,
         http_client: httpx.AsyncClient | None = None,
+        *,
+        approved_models: dict[str, frozenset[str]] | None = None,
     ) -> None:
+        self._approved_models = None if approved_models is None else dict(approved_models)
         self._timeout_seconds = timeout_seconds
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
@@ -194,6 +197,8 @@ class DecisionClient:
             or normalized_model.lower().endswith(("-latest", ":latest"))
         ):
             raise ValueError(f"Mutable model alias '{model}' is forbidden for System 1 gates.")
+        if self._approved_models is not None and not self._approved_models.get(normalized_model):
+            raise DecisionClientError("Unapproved decision route.")
         if not 1 <= len(questions) <= 128:
             raise ValueError("LiteLLM /v1/decisions requires between 1 and 128 questions.")
 
@@ -227,7 +232,7 @@ class DecisionClient:
         try:
             if not isinstance(data, dict) or not isinstance(data["answers"], list):
                 raise ValueError("Expected a decision batch.")
-            returned_model = data.get("model", normalized_model)
+            returned_model = data["model"]
             if (
                 not isinstance(returned_model, str)
                 or not returned_model.strip()
@@ -237,6 +242,11 @@ class DecisionClient:
                 )
             ):
                 raise ValueError("Invalid gateway model.")
+            if (
+                self._approved_models is not None
+                and returned_model.strip() not in self._approved_models[normalized_model]
+            ):
+                raise ValueError("Unexpected deployment.")
             raw_cost = response.headers.get("x-litellm-response-cost")
             cost_usd = None if raw_cost is None else float(raw_cost)
             if cost_usd is not None and (not math.isfinite(cost_usd) or cost_usd < 0):
@@ -254,5 +264,5 @@ class DecisionClient:
                 latency_ms=latency_ms,
                 cost_usd=cost_usd,
             )
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise DecisionClientError(f"Malformed /v1/decisions response: {exc}") from exc
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise DecisionClientError("Malformed decision response.") from None

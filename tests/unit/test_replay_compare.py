@@ -212,3 +212,17 @@ def test_compare_cli_manifest_and_invalid_inputs_exit_2(
         == EXIT_INVALID
     )
     assert capsys.readouterr().out == ""
+
+
+def test_cross_partition_comparison_blocks() -> None:
+    from examples.plain_python_replay import example
+    from quality_engine.schemas.replay import ReplayEnvelope
+
+    first = example()
+    second = example()
+    second["scope"]["tenant_id"] = "other"
+    base = run_replay_suite([ReplayEnvelope.model_validate(first)])
+    candidate = run_replay_suite([ReplayEnvelope.model_validate(second)])
+    result = compare_reports(base, candidate)
+    assert result.exit_code == 1
+    assert "partition_unknown_or_mismatched" in result.blocking_reasons

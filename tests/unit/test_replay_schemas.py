@@ -214,3 +214,19 @@ def test_backward_reader_upgrades_build_v1_fixtures_and_exports_json_schema() ->
     jsonschema.Draft202012Validator(env_schema).validate(valid_json)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.Draft202012Validator(env_schema).validate({**valid_json, "extra": True})
+
+
+def test_causal_parents_and_redelivery_types() -> None:
+    for parent in ("missing", "e2"):
+        raw = _valid_envelope_dict()
+        raw["events"][1]["parent_event_id"] = parent
+        with pytest.raises(ValueError):
+            parse_replay_line(json.dumps(raw))
+    raw = _valid_envelope_dict()
+    e = raw["events"][0]
+    e["payload"]["flag"] = True
+    raw["events"].append({**e, "payload": {**e["payload"], "flag": 1}})
+    with pytest.raises(ValueError):
+        parse_replay_line(json.dumps(raw))
+    with pytest.raises(ValueError):
+        parse_replay_line(json.dumps(_valid_envelope_dict()).replace('"rev-a"', "1e999"))

@@ -183,7 +183,9 @@ class ReplayEnvelope(BaseModel):
                 raise ValueError(f"Event '{event.event_id}' scope differs from envelope scope.")
             prior = seen_by_id.get(event.event_id)
             if prior is not None:
-                if prior != event:
+                if prior != event or json.dumps(prior.payload, sort_keys=True) != json.dumps(
+                    event.payload, sort_keys=True
+                ):
                     raise ValueError(f"Conflicting redelivery for event_id '{event.event_id}'.")
                 continue
             if event.seq in seen_seq:
@@ -192,6 +194,13 @@ class ReplayEnvelope(BaseModel):
                 )
             seen_by_id[event.event_id] = event
             seen_seq.add(event.seq)
+        for event in seen_by_id.values():
+            if event.parent_event_id:
+                parent = seen_by_id.get(event.parent_event_id)
+                if parent is None and self.complete:
+                    raise ValueError("Missing causal parent in complete run.")
+                if parent is not None and parent.seq >= event.seq:
+                    raise ValueError("Causal parent must precede child.")
         return self
 
     def ordered_events(self) -> list[ReplayEvent]:
@@ -338,6 +347,11 @@ def parse_replay_line(raw_line: bytes | str, *, max_bytes: int = MAX_LINE_BYTES)
     if not isinstance(parsed, dict):
         raise ValueError("Replay record must be a JSON object.")
 
+    try:
+        # Reject numeric overflow (1e999) and unpaired Unicode surrogates in open payloads.
+        json.dumps(parsed, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid JSON data.") from exc
     if "envelope_version" in parsed:
         version = parsed["envelope_version"]
         if version != ENVELOPE_SCHEMA_V1:

@@ -17,7 +17,7 @@ from quality_engine.replay.loader import ReplaySuiteError, canonical_digest
 from quality_engine.schemas.replay import CheckResult, DigestToken, ReplayEnvelope, RevisionToken
 
 REPORT_SCHEMA_V1: Final = "report/v1"
-GRADER_VERSION: Final[str] = "replay-engine/0.1.1"
+GRADER_VERSION: Final[str] = "replay-engine/0.1.2"
 EXIT_PASS: Final = 0
 EXIT_BLOCKED: Final = 1
 EXIT_INVALID: Final = 2
@@ -35,6 +35,7 @@ class ReplayReport(BaseModel):
     schema_version: Literal["report/v1"] = REPORT_SCHEMA_V1
     grader_version: RevisionToken = GRADER_VERSION
     suite_digest: DigestToken
+    partition_digest: DigestToken | None = None
     report_digest: DigestToken
     results: list[CheckResult] = Field(min_length=1)
     passed: int = Field(ge=0)
@@ -103,16 +104,19 @@ def run_replay_suite(
     exit_code: Literal[0, 1] = EXIT_PASS if failed == 0 and inconclusive == 0 else EXIT_BLOCKED
 
     suite_digest = canonical_digest([env.model_dump(mode="json") for env in ordered])
+    partition_digest = canonical_digest(first_scope.partition_key)
     report_digest = canonical_digest(
         {
             "grader_version": GRADER_VERSION,
             "suite_digest": suite_digest,
+            "partition_digest": partition_digest,
             "results": [res.model_dump(mode="json") for res in sorted_results],
         }
     )
     return ReplayReport(
         suite_digest=suite_digest,
         report_digest=report_digest,
+        partition_digest=partition_digest,
         results=sorted_results,
         passed=passed,
         failed=failed,

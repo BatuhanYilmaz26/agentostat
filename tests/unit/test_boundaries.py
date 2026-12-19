@@ -166,3 +166,37 @@ async def test_wall_deadline_on_slow_gateway() -> None:
             )
     assert response.json()["selected_route"] == "single_hop_rag"
     assert response.json()["decision"]["fallback"] is True
+
+
+async def test_gateway_explicit_manifest() -> None:
+    from quality_engine.decision_plane.client import DecisionClientError, PredicateQuestion
+
+    received = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        received.append(req.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "model": "other",
+                "answers": [{"type": "predicate", "name": "ok", "probability": 0.9}],
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://gateway", transport=httpx.MockTransport(handler)
+    ) as gateway:
+        client = DecisionClient(
+            "http://gateway",
+            "fixture",
+            http_client=gateway,
+            approved_models={"allowed": frozenset({"expected"})},
+        )
+        for alias in ("allowed", "unknown"):
+            with pytest.raises(DecisionClientError):
+                await client.evaluate(
+                    model=alias,
+                    input_text="fixture",
+                    questions=[PredicateQuestion(name="ok", instructions="test")],
+                )
+        assert received == ["/v1/decisions"]

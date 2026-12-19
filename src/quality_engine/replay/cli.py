@@ -12,7 +12,7 @@ from quality_engine.replay.compare import (
     load_replay_report,
 )
 from quality_engine.replay.engine import EXIT_INVALID, EXIT_PASS, ReplayReport, run_replay_suite
-from quality_engine.replay.loader import ReplaySuiteError, canonical_digest, load_replay_suite
+from quality_engine.replay.loader import ReplaySuiteError, load_replay_suite
 from quality_engine.replay.otel_importer import import_otel
 from quality_engine.replay.reporters import (
     render_comparison_json,
@@ -148,7 +148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_PASS
         if args.command == "validate":
             envelopes = load_replay_suite(args.suite)
-            digest = canonical_digest([env.model_dump(mode="json") for env in envelopes])
+            digest = run_replay_suite(envelopes).suite_digest
             print(f"valid: cases={len(envelopes)} suite_digest={digest}")
             return EXIT_PASS
 

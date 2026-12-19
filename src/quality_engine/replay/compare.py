@@ -114,6 +114,9 @@ def _consistent(report: ReplayReport) -> bool:
             {
                 "grader_version": report.grader_version,
                 "suite_digest": report.suite_digest,
+                **(
+                    {"partition_digest": report.partition_digest} if report.partition_digest else {}
+                ),
                 "results": [r.model_dump(mode="json") for r in rows],
             }
         )
@@ -140,6 +143,8 @@ def compare_reports(
     reasons: set[str] = set()
     if not _consistent(baseline) or not _consistent(candidate):
         reasons.add("inconsistent_report")
+    if not baseline.partition_digest or baseline.partition_digest != candidate.partition_digest:
+        reasons.add("partition_unknown_or_mismatched")
     if baseline.grader_version != candidate.grader_version:
         reasons.add("grader_version_mismatch")
 
