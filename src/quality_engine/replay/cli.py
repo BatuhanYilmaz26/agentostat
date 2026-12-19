@@ -1,6 +1,7 @@
 """Network-free CLI for validating, replaying, and comparing Agentostat JSONL suites."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,7 +20,7 @@ from quality_engine.replay.reporters import (
     render_report_json,
     render_report_junit,
 )
-from quality_engine.schemas.replay import SuiteManifest
+from quality_engine.schemas.replay import SuiteManifest, reject_duplicate_keys
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -72,7 +73,9 @@ def _load_manifest(path: Path) -> SuiteManifest:
     if len(raw) > MAX_REPORT_BYTES:
         raise ReplaySuiteError(f"Manifest '{path}' exceeds {MAX_REPORT_BYTES}-byte limit.")
     try:
-        return SuiteManifest.model_validate_json(raw)
+        return SuiteManifest.model_validate(
+            json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+        )
     except ValueError as exc:
         raise ReplaySuiteError(f"Invalid manifest '{path}': {exc}") from exc
 
@@ -136,8 +139,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_text(args.markdown, markdown_payload)
         print(json_payload, end="") if args.as_json else print(markdown_payload, end="")
         return comparison.exit_code
-    except (ReplaySuiteError, ValueError, OSError) as exc:
-        print(f"Invalid or unreadable input. No release decision. ({exc})", file=sys.stderr)
+    except (ReplaySuiteError, ValueError, OSError, RecursionError):
+        print("Invalid or unreadable input. No release decision.", file=sys.stderr)
         return EXIT_INVALID
 
 

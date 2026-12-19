@@ -17,7 +17,7 @@ from quality_engine.replay.loader import ReplaySuiteError, canonical_digest
 from quality_engine.schemas.replay import CheckResult, DigestToken, ReplayEnvelope, RevisionToken
 
 REPORT_SCHEMA_V1: Final = "report/v1"
-GRADER_VERSION: Final[str] = "replay-engine/0.1.0"
+GRADER_VERSION: Final[str] = "replay-engine/0.1.1"
 EXIT_PASS: Final = 0
 EXIT_BLOCKED: Final = 1
 EXIT_INVALID: Final = 2

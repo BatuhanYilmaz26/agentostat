@@ -163,6 +163,7 @@ async def test_route_endpoint_selects_tier_and_fails_open_on_outage() -> None:
         resp = await http.post("/v1/gate/route", json=payload)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["decision"]["cost_usd"] is None
     assert body["selected_route"] == "multi_hop_rag"
     assert body["recommended_model_tier"] == "system2-balanced"
 

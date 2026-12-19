@@ -106,7 +106,7 @@ class DecisionRecord(BaseModel):
     action_taken: DecisionAction
     failure_semantics: FailureSemantics
     latency_ms: float = Field(ge=0.0)
-    cost_usd: float = Field(default=0.0, ge=0.0)
+    cost_usd: float | None = Field(default=None, ge=0.0)
 
     @field_validator("model_pinned")
     @classmethod

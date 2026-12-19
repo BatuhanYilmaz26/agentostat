@@ -276,3 +276,34 @@ def test_knowledge_claim_and_hybrid_suite_dispatch() -> None:
         ("hybrid-1", "tool_receipt", "pass"),
     ]
     assert report.exit_code == EXIT_PASS
+
+
+def test_multi_intent_redelivery_and_revoked_approval() -> None:
+    intent = {"idempotency_key": "a", "tool_name": "change"}
+    proposed = _ev("p", 1, "tool_proposed", intent)
+    gate = _ev("g", 2, "decision_gate", {"action": "review", "idempotency_key": "a"})
+    grant = _ev("yes", 3, "approval_signal", {"approved": True, "idempotency_key": "a"})
+    revoke = _ev("no", 4, "approval_signal", {"approved": False, "idempotency_key": "a"})
+    receipt = _ev("r", 5, "tool_receipt", {**intent, "status": "committed"})
+
+    def verdict(*events: dict[str, Any]) -> str:
+        return evaluate_tool_receipt(_env("tool", "tool/v1", list(events))).reason
+
+    assert verdict(proposed, gate, grant, revoke, receipt) == "missing_approval"
+    second = _ev("p2", 3, "tool_proposed", {**intent, "idempotency_key": "b"})
+    assert verdict(proposed, gate, second) == "missing_tool_receipt"
+    assert verdict(proposed, {**receipt, "seq": 2}, second) == "missing_tool_receipt"
+    conflict = _ev("c", 2, "tool_proposed", {**intent, "amount": "2"})
+    assert verdict(proposed, conflict) == "intent_conflict"
+
+
+def test_reject_ambiguous_reports(tmp_path: Path) -> None:
+    report = run_replay_suite(load_replay_suite(Path("docs/contracts/candidate.jsonl")))
+    dest = tmp_path / "report.json"
+    for change in (
+        {"results": report.results * 2},
+        {"passed": 0},
+        {"suite_digest": "sha256:" + "a" * 64},
+    ):
+        dest.write_text(report.model_copy(update=change).model_dump_json())
+        assert cli_main(["compare", str(dest), str(dest)]) == 2

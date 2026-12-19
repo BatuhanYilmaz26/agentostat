@@ -1,5 +1,6 @@
 """Deterministic baseline-vs-candidate report comparison and release-gate checks."""
 
+import json
 from pathlib import Path
 from typing import Final, Literal
 
@@ -14,6 +15,7 @@ from quality_engine.schemas.replay import (
     ScopeToken,
     SuiteManifest,
     Verdict,
+    reject_duplicate_keys,
 )
 
 COMPARISON_SCHEMA_V1: Final = "comparison/v1"
@@ -88,9 +90,34 @@ def load_replay_report(path: Path, *, max_bytes: int = MAX_REPORT_BYTES) -> Repl
     if len(raw) > max_bytes:
         raise ReplaySuiteError(f"Report '{path}' exceeds {max_bytes}-byte limit.")
     try:
-        return ReplayReport.model_validate_json(raw)
-    except ValueError as exc:
+        report = ReplayReport.model_validate(
+            json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+        )
+        if not _consistent(report):
+            raise ValueError("Inconsistent report.")
+        return report
+    except (ValueError, RecursionError) as exc:
         raise ReplaySuiteError(f"Invalid report '{path}': {exc}") from exc
+
+
+def _consistent(report: ReplayReport) -> bool:
+    rows = report.results
+    return (
+        len({(r.case_id, r.check_id) for r in rows}) == len(rows)
+        and report.passed == sum(r.verdict == "pass" for r in rows)
+        and report.failed == sum(r.verdict == "fail" for r in rows)
+        and report.inconclusive == sum(r.verdict == "inconclusive" for r in rows)
+        and report.unknown_cost_cases == sum(r.cost_usd is None for r in rows)
+        and report.exit_code == int(report.passed != len(rows))
+        and report.report_digest
+        == canonical_digest(
+            {
+                "grader_version": report.grader_version,
+                "suite_digest": report.suite_digest,
+                "results": [r.model_dump(mode="json") for r in rows],
+            }
+        )
+    )
 
 
 def _classify_pair(base: CheckResult, cand: CheckResult) -> DeltaStatus:
@@ -111,6 +138,8 @@ def compare_reports(
 ) -> ComparisonReport:
     """Compare baseline and candidate reports, blocking regressions, skips, and suite drift."""
     reasons: set[str] = set()
+    if not _consistent(baseline) or not _consistent(candidate):
+        reasons.add("inconsistent_report")
     if baseline.grader_version != candidate.grader_version:
         reasons.add("grader_version_mismatch")
 
@@ -186,6 +215,8 @@ def compare_reports(
             )
 
     if manifest is not None:
+        if canonical_digest(manifest.required_cases) != manifest.manifest_digest:
+            reasons.add("manifest_digest_mismatch")
         if manifest.grader_version != candidate.grader_version:
             reasons.add("grader_version_mismatch")
         cand_cases = {res.case_id for res in candidate.results}

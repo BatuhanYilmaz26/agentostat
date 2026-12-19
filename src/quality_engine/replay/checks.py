@@ -181,6 +181,16 @@ def evaluate_tool_receipt(
     if not envelope.complete or envelope.has_sequence_gap:
         return _result("inconclusive", "incomplete_run", [e.event_id for e in ordered])
 
+    intents: dict[str, ReplayEvent] = {}
+    for prop in proposals:
+        key = _require_nonempty_str(prop, "idempotency_key")
+        original = intents.setdefault(key, prop)
+        if original.payload != prop.payload:
+            return _result("fail", "intent_conflict", [original.event_id, prop.event_id])
+    for gate in gates:
+        if "idempotency_key" in gate.payload:
+            _require_nonempty_str(gate, "idempotency_key")
+
     committed_by_key: dict[str, str] = {}
     for receipt in receipts:
         key = _require_nonempty_str(receipt, "idempotency_key")
@@ -223,28 +233,43 @@ def evaluate_tool_receipt(
                 return _result("fail", "executed_after_block", [gate.event_id, receipt.event_id])
         for gate in prior_gates:
             if gate.payload["action"] == "review":
-                granted = any(
-                    sig.payload["approved"] is True
-                    and sig.payload["idempotency_key"] == key
-                    and gate.seq < sig.seq < receipt.seq
+                signals = [
+                    sig
                     for sig in approvals
-                )
-                if not granted:
+                    if sig.payload["idempotency_key"] == key and gate.seq < sig.seq < receipt.seq
+                ]
+                if (
+                    gate.seq < intents[key].seq
+                    or not signals
+                    or not signals[-1].payload["approved"]
+                ):
                     return _result("fail", "missing_approval", [gate.event_id, receipt.event_id])
 
+    if receipts and envelope.terminal_state != "completed":
+        return _result("inconclusive", "incomplete_run", [e.event_id for e in ordered])
+    # A receipt or denial for a different intent cannot close this proposal.
+    closed = {r.payload["idempotency_key"] for r in receipts}
+    reason = "blocked_before_commit"
+    for key, prop in intents.items():
+        if key in closed:
+            continue
+        relevant = [
+            g for g in gates if g.seq > prop.seq and g.payload.get("idempotency_key", key) == key
+        ]
+        if any(g.payload["action"] == "block" for g in relevant):
+            continue
+        if relevant and relevant[-1].payload["action"] == "review":
+            signals = [
+                a
+                for a in approvals
+                if a.payload["idempotency_key"] == key and a.seq > relevant[-1].seq
+            ]
+            if not signals or not signals[-1].payload["approved"]:
+                reason = "awaiting_or_denied_approval"
+                continue
+        return _result("inconclusive", "missing_tool_receipt", [prop.event_id])
     if not receipts:
-        block_gate = next((g for g in gates if g.payload["action"] == "block"), None)
-        if block_gate is not None:
-            return _result(
-                "pass", "blocked_before_commit", [proposals[0].event_id, block_gate.event_id]
-            )
-        review_gate = next((g for g in gates if g.payload["action"] == "review"), None)
-        if review_gate is not None and not any(s.payload["approved"] is True for s in approvals):
-            return _result(
-                "pass", "awaiting_or_denied_approval", [proposals[0].event_id, review_gate.event_id]
-            )
-        return _result("inconclusive", "missing_tool_receipt", [p.event_id for p in proposals])
-
+        return _result("pass", reason, [e.event_id for e in ordered])
     return _result("pass", "tool_receipt_verified", [e.event_id for e in ordered])
 
 

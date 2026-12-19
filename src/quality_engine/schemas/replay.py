@@ -165,7 +165,7 @@ class ReplayEnvelope(BaseModel):
     model_config = _REPLAY_CONFIG
 
     envelope_version: Literal["replay/v1"] = ENVELOPE_SCHEMA_V1
-    payload_version: SchemaVersionToken
+    payload_version: Literal["build/v1", "tool/v1", "knowledge/v1", "hybrid/v1"]
     case_id: ScopeToken
     scope: RunScope
     complete: bool
@@ -253,7 +253,7 @@ class SuiteManifest(BaseModel):
         return self
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
         if key in obj:
@@ -330,7 +330,7 @@ def parse_replay_line(raw_line: bytes | str, *, max_bytes: int = MAX_LINE_BYTES)
     try:
         parsed = json.loads(
             data_bytes.decode("utf-8"),
-            object_pairs_hook=_reject_duplicate_keys,
+            object_pairs_hook=reject_duplicate_keys,
             parse_constant=_reject_non_finite,
         )
     except (UnicodeDecodeError, RecursionError) as exc:

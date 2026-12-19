@@ -118,7 +118,7 @@ def evaluate_predicate_gate(
     *,
     model_pinned: str,
     latency_ms: float,
-    cost_usd: float = 0.0,
+    cost_usd: float | None = None,
 ) -> DecisionRecord:
     """Apply three-band thresholding to a calibrated `predicate` / `noul` answer."""
     if answer.type != "predicate":
@@ -160,7 +160,7 @@ def evaluate_choice_gate(
     *,
     model_pinned: str,
     latency_ms: float,
-    cost_usd: float = 0.0,
+    cost_usd: float | None = None,
     allow_values: tuple[str, ...] = ("run",),
     block_values: tuple[str, ...] = ("refuse",),
 ) -> DecisionRecord:
@@ -223,5 +223,5 @@ def handle_gateway_failure(
         action_taken=fallback_map[policy.failure_semantics],
         failure_semantics=policy.failure_semantics,
         latency_ms=latency_ms,
-        cost_usd=0.0,
+        cost_usd=None,
     )

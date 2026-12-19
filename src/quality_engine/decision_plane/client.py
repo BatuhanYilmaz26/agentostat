@@ -89,7 +89,7 @@ class DecisionBatchResponse(BaseModel):
     model: str
     answers: dict[str, DecisionAnswer]
     latency_ms: float = Field(ge=0.0)
-    cost_usd: float = Field(default=0.0, ge=0.0)
+    cost_usd: float | None = Field(default=None, ge=0.0)
 
 
 def _number(value: object) -> float:
@@ -237,8 +237,9 @@ class DecisionClient:
                 )
             ):
                 raise ValueError("Invalid gateway model.")
-            cost_usd = float(response.headers.get("x-litellm-response-cost", "0"))
-            if not math.isfinite(cost_usd) or cost_usd < 0:
+            raw_cost = response.headers.get("x-litellm-response-cost")
+            cost_usd = None if raw_cost is None else float(raw_cost)
+            if cost_usd is not None and (not math.isfinite(cost_usd) or cost_usd < 0):
                 raise ValueError("Invalid cost.")
             answers = {}
             pending = {q.name: q for q in questions}

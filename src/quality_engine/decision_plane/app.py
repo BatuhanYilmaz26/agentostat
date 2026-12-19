@@ -159,7 +159,8 @@ def create_decision_app(
             )
             span.set_attribute("gen_ai.response.model", result.model)
             span.set_attribute("agentostat.decision.latency_ms", result.latency_ms)
-            span.set_attribute("agentostat.decision.cost_usd", result.cost_usd)
+            if result.cost_usd is not None:
+                span.set_attribute("agentostat.decision.cost_usd", result.cost_usd)
             return result
 
     @app.get("/healthz")
@@ -289,7 +290,7 @@ def create_decision_app(
                 inj_policy,
                 model_pinned=res.model,
                 latency_ms=res.latency_ms,
-                cost_usd=0.0,
+                cost_usd=None,
             )
             frust = res.answers["user_frustration"]
             actions = [tool_rec.action_taken, inj_rec.action_taken]
