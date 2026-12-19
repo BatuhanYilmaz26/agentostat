@@ -73,3 +73,21 @@ python -m quality_engine.projection reports.sqlite3 region/tenant/project/enviro
 Each invocation pulls at most 100 transitions, checks the boundary, page digest and source position, then commits the deduplication journal and counters in one SQLite transaction. Schedule one consumer per partition. Continue until the after cursor stops advancing. Compare the resulting position to the source head before treating counts as current. A failed or stale page requires reconciliation. Never reset a lagging source by dropping the consumer journal. A digest detects corruption. Server authentication depends on the configured origin and TLS.
 
 Counts track lifecycle only. Reviewed means two votes were received, including disagreements. Erasing a review removes it from active totals and retains pseudonymous deduplication metadata. Protect this ledger independently from the primary database. The consumer does not delete copies held in other destinations.
+
+## Release evidence
+
+For an existing two-table deployment run the migration once with AGENTOSTAT_UPGRADE_ROLLOUTS=1 using the same schema owner and runtime role before upgrading application replicas. Fresh databases use the standard bootstrap. Take a backup first. The new table is append-only for the runtime role. Keep reports, candidate bytes and deployment control at the host.
+
+Use separate nomination, human review and release subjects. Issue only their respective grants and token scopes. Bind each POST to a unique slot (lowercase opaque identifier) and three distinct digest strings named candidate, baseline and report. Use sha256 followed by a colon and 64 lowercase hex characters. Verify artifact bytes and report provenance at the host before submitting. Retain one immutable report per evaluation.
+
+| Endpoint | Additional fields | Effect |
+| --- | --- | --- |
+| /v1/nominate | passed true, hard_failures 0 | CI records an eligible candidate. Slot reuse is rejected |
+| /v1/approve | expires as Unix seconds | A different reviewer grants consent no longer than the current policy and token lifetime |
+| /v1/advance | expected, measurement digest, healthy, hard_failures, exposure | A third subject records an evidence-backed transition from approved to shadow, shadow to canary or canary to evaluated |
+| /v1/inspect | None | Returns the recorded stage, measurement references and current approval validity |
+| /v1/rollback | None | Closes the slot and records the baseline to restore even after consent expires |
+
+Set minimum_exposure in the mounted policy to the reviewed positive integer threshold. No advancement is possible without it, healthy true, zero hard failures and fresh measurement evidence at each stage. The initial measurement covers preflight evaluation. Subsequent measurements cover the preceding stage. Use [the database integration test](../tests/integration/test_review_server.py) for exact requests. Reinspect after any ambiguous response. Revoke a grant by removing the reviewer permission or revoking the approval token ID through expiry. Record rollback for permanent closure. Ensure the host independently stops traffic and restores the baseline.
+
+This ledger records assertions from authenticated operators. It cannot verify a person's decisions, execute a canary, replace policy or route traffic. Treat incomplete measurements, missing approval and lost connectivity as release blockers.

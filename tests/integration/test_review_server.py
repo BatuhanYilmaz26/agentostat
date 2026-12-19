@@ -67,9 +67,20 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         .decode()
     )
     roles = {
-        "host": ["submit", "read", "review", "erase", "export"],
-        "alice": ["review"],
-        "bob": ["review"],
+        "host": [
+            "submit",
+            "read",
+            "review",
+            "erase",
+            "export",
+            "nominate",
+            "inspect",
+            "approve",
+            "advance",
+            "rollback",
+        ],
+        "alice": ["review", "approve", "advance"],
+        "bob": ["review", "advance", "rollback"],
         "other": ["read", "submit", "export"],
     }
     path = tmp_path / "policy"
@@ -82,6 +93,7 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
                 expires=now + 600,
                 public_keys={"a": pem},
                 revoked=[],
+                minimum_exposure=10,
                 grants=[
                     dict(
                         subject=s,
@@ -105,7 +117,7 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
             iat=now,
             nbf=now,
             exp=now + 300,
-            jti="test",
+            jti=subject,
             sub=subject,
             client_id="cli",
             scope=" ".join("agentostat." + v for v in roles["host"]),
@@ -123,6 +135,58 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
         ) as c,
     ):
         assert (await c.get("http://test/readyz")).status_code == 204
+        from quality_engine.replay import canonical_digest
+
+        binding = dict(
+            slot="trial",
+            candidate=canonical_digest("new"),
+            baseline=canonical_digest("old"),
+            report=canonical_digest("evaluation"),
+        )
+        draft = dict(binding, passed=True, hard_failures=0)
+        consent = dict(binding, expires=now + 120)
+        assert (await c.post("nominate", json=dict(draft, passed=False))).status_code == 422
+        assert (await c.post("nominate", json=draft)).json()["stage"] == "nominated"
+        assert (
+            await c.post("approve", json=dict(consent, expires=now + 301), headers=auth("alice"))
+        ).status_code == 409
+        assert (await c.post("approve", json=consent)).status_code == 403
+        assert (
+            await c.post("approve", json=dict(consent, expires=now), headers=auth("alice"))
+        ).status_code == 409
+        assert (
+            await c.post(
+                "approve",
+                json=dict(consent, candidate=canonical_digest("swap")),
+                headers=auth("alice"),
+            )
+        ).status_code == 409
+        assert (await c.post("approve", json=consent, headers=auth("alice"))).json()[
+            "stage"
+        ] == "approved"
+        advance = dict(
+            binding,
+            measurement=canonical_digest("checks"),
+            hard_failures=0,
+            healthy=True,
+            exposure=10,
+            expected="approved",
+        )
+        assert (await c.post("advance", json=advance, headers=auth("alice"))).status_code == 403
+        for override in (dict(healthy=False), dict(hard_failures=1), dict(exposure=9)):
+            assert (
+                await c.post("advance", json=dict(advance, **override), headers=auth("bob"))
+            ).status_code == 409
+        results = await asyncio.gather(
+            *(c.post("advance", json=advance, headers=auth("bob")) for _ in range(2))
+        )
+        assert sorted(r.status_code for r in results) == [200, 409]
+        advance["expected"] = "shadow"
+        assert (await c.post("advance", json=advance, headers=auth("bob"))).status_code == 409
+        advance["measurement"] = canonical_digest("shadow")
+        assert (await c.post("advance", json=advance, headers=auth("bob"))).json()[
+            "stage"
+        ] == "canary"
         case = example()
         a, b = await asyncio.gather(c.post("submit", json=case), c.post("submit", json=case))
         assert a.status_code == b.status_code == 200 and a.json() == b.json()
@@ -168,7 +232,22 @@ async def exercise(tmp_path: Path, dsn: str) -> None:
             headers=auth("host"),
         ) as c,
     ):
+        status = (await c.post("inspect", json=binding)).json()
+        assert status["stage"] == "canary" and status["valid"]
+        original = path.read_text()
+        path.write_text(json.dumps(dict(json.loads(original), revoked=["alice"])))
+        assert not (await c.post("inspect", json=binding)).json()["valid"]
+        final = dict(advance, expected="canary", measurement=canonical_digest("canary"))
+        assert (await c.post("advance", json=final, headers=auth("bob"))).status_code == 409
+        assert (await c.post("rollback", json=binding, headers=auth("bob"))).json()[
+            "stage"
+        ] == "rolled_back"
+        path.write_text(original)
+        assert (await c.post("nominate", json=draft)).status_code == 409
+        assert (await c.post("advance", json=final, headers=auth("bob"))).status_code == 409
         pool = server.state.pool
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await pool.execute("UPDATE agentostat.rollouts SET receipt='{}'")
         sql = "SELECT count(*) FROM agentostat.reviews"
         for tenant in ("demo", "other", "demo"):
             p = Principal((tenant, "local", "test"), "local", frozenset())
@@ -245,6 +324,7 @@ async def restore_drill(admin: Any, name: str, dsn: str, project: str) -> None:
                     == 1
                 )
                 assert await conn.fetchval("SELECT count(*) FROM agentostat.changes") == 5
+                assert await conn.fetchval("SELECT count(*) FROM agentostat.rollouts") == 5
                 assert (
                     await conn.fetchval(
                         "SELECT count(*) FROM agentostat.changes WHERE action='erase'"

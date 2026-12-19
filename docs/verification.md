@@ -163,3 +163,7 @@ uv run --offline --no-sync python -m pytest -q -s tests/unit/load_replay.py
 ## Reporting feed
 
 The local PostgreSQL integration test delivered a signed-in export to an independent SQLite consumer and applied the erasure after reopening the database. [Projection tests](../tests/unit/test_projection.py) check replay, changed delivery, pagination, incomplete pages, stale cursors and atomic rollback. The HTTP transport is simulated.
+
+## Release receipts
+
+[Integration checks](../tests/integration/test_review_server.py) exercise a scoped append-only PostgreSQL ledger with synthetic identities, concurrent advancement, digest replacement, token revocation, stale stage, insufficient exposure and rollback. Shadow and canary are recorded stages only. Actual traffic and measurements belong to the host.

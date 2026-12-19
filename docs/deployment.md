@@ -25,7 +25,7 @@ kubectl apply --dry-run=server -f artifacts/replay.json
 kubectl apply --dry-run=server -f artifacts/review.json
 ```
 
-[Readiness](https://kubernetes.io/docs/concepts/workloads/pods/probes/) checks for a usable regional grant, public keys and unexpired policy. Review additionally checks both row policies on a pooled connection. Liveness stays independent of database and issuer outages. Exclude both health paths from public routing. Set alerts for denied requests, 429/503 rates, saturation, policy lifetime, replication lag and export backlog.
+[Readiness](https://kubernetes.io/docs/concepts/workloads/pods/probes/) checks for a usable regional grant, public keys and unexpired policy. Review additionally checks all three row policies on a pooled connection. Liveness stays independent of database and issuer outages. Exclude both health paths from public routing. Set alerts for denied requests, 429/503 rates, saturation, policy lifetime, replication lag and export backlog.
 
 ## Rollout and reversal
 

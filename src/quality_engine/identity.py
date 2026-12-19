@@ -19,7 +19,19 @@ from quality_engine.schemas.replay import ScopeToken, reject_duplicate_keys
 from quality_engine.service import Principal, create_replay_app
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[!-~]+$")]
-Capability = Literal["replay", "submit", "review", "read", "erase", "export"]
+Capability = Literal[
+    "nominate",
+    "approve",
+    "advance",
+    "inspect",
+    "rollback",
+    "replay",
+    "submit",
+    "review",
+    "read",
+    "erase",
+    "export",
+]
 
 
 class Record(BaseModel):
@@ -43,6 +55,7 @@ class Policy(Record):
     public_keys: dict[Identifier, str] = Field(min_length=1, max_length=16)
     grants: list[Grant] = Field(max_length=1000)
     revoked: list[Identifier]
+    minimum_exposure: int | None = Field(default=None, ge=1, lt=2**63)
 
 
 def policy(path: Path) -> Policy:
@@ -92,7 +105,11 @@ def verify(path: Path, token: str) -> Principal:
         any(type(c[n]) is not int for n in ("iat", "nbf", "exp"))
         or not c["iat"] <= c["nbf"] < c["exp"] <= c["iat"] + 900
         or not isinstance(c["scope"], str)
-        or not c["jti"]
+        or not isinstance(c["jti"], str)
+        or not c["jti"].isascii()
+        or not c["jti"].isprintable()
+        or " " in c["jti"]
+        or not 1 <= len(c["jti"]) <= 256
         or c["jti"] in doc.revoked
     ):
         raise ValueError("Invalid claims")
@@ -104,6 +121,8 @@ def verify(path: Path, token: str) -> Principal:
         allowed,
         grant.subject,
         grant.client,
+        c["jti"],
+        c["exp"],
     )
 
 
@@ -156,7 +175,8 @@ def health(server: FastAPI, access: Access, region: str, *, database: bool = Fal
                 if ok and database:
                     ok = await server.state.pool.fetchval(
                         "SELECT row_security_active('agentostat.reviews') AND "
-                        "row_security_active('agentostat.changes')"
+                        "row_security_active('agentostat.changes') AND "
+                        "row_security_active('agentostat.rollouts')"
                     )
         except Exception:
             ok = False

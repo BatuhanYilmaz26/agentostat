@@ -17,6 +17,7 @@ from pydantic import Field
 from quality_engine.identity import Access, Record, health
 from quality_engine.replay import canonical_digest
 from quality_engine.review import RUBRIC, Criterion, Label, review
+from quality_engine.rollout import OPERATIONS, record
 from quality_engine.schemas.replay import (
     MAX_LINE_BYTES,
     DigestToken,
@@ -40,15 +41,27 @@ CREATE TABLE agentostat.changes(
 """
 
 
-async def migrate(dsn: str, role: str) -> None:
+ROLLOUT_SCHEMA = """
+CREATE TABLE agentostat.rollouts(
+ boundary text NOT NULL, slot text NOT NULL, version bigint GENERATED ALWAYS AS IDENTITY,
+ actor text NOT NULL, receipt jsonb NOT NULL,
+ created timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(boundary,slot,version));
+"""
+
+
+async def migrate(dsn: str, role: str, *, upgrade: bool = False) -> None:
     """One-time, all-or-nothing bootstrap under a separate migration identity."""
     if not re.fullmatch("[a-z][a-z0-9_]{0,62}", role) or role == "public":
         raise ValueError("Invalid runtime role")
     conn = await asyncpg.connect(dsn, timeout=5, command_timeout=10)
     try:
         async with conn.transaction():
-            await conn.execute(SCHEMA)
-            for table in ("reviews", "changes"):
+            if not upgrade:
+                await conn.execute(SCHEMA)
+            await conn.execute(ROLLOUT_SCHEMA)
+            tables = ["rollouts"] if upgrade else ["reviews", "changes", "rollouts"]
+            for table in tables:
                 await conn.execute(f"""
                     ALTER TABLE agentostat.{table} ENABLE ROW LEVEL SECURITY;
                     ALTER TABLE agentostat.{table} FORCE ROW LEVEL SECURITY;
@@ -59,6 +72,7 @@ async def migrate(dsn: str, role: str) -> None:
             await conn.execute(f"""
                 GRANT USAGE ON SCHEMA agentostat TO "{role}";
                 GRANT SELECT, INSERT, UPDATE(state) ON agentostat.reviews TO "{role}";
+                GRANT SELECT, INSERT ON agentostat.rollouts TO "{role}";
                 GRANT SELECT, INSERT ON agentostat.changes TO "{role}";
             """)
     finally:
@@ -67,8 +81,9 @@ async def migrate(dsn: str, role: str) -> None:
 
 async def check_role(conn: Any) -> None:
     ok = await conn.fetchval("""
-        SELECT count(*)=2 AND bool_and(
+        SELECT count(*)=3 AND bool_and(
             relrowsecurity AND relforcerowsecurity AND row_security_active(c.oid)
+            AND (c.relname='reviews' OR NOT has_any_column_privilege(c.oid,'UPDATE'))
             AND NOT pg_has_role(c.relowner,'MEMBER')
             AND NOT has_schema_privilege('agentostat','CREATE')
             AND NOT has_table_privilege(c.oid,'TRUNCATE,DELETE')
@@ -76,7 +91,8 @@ async def check_role(conn: Any) -> None:
               (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
               AND pg_has_role(oid,'MEMBER')))
         FROM pg_class c WHERE c.oid IN
-          ('agentostat.reviews'::regclass,'agentostat.changes'::regclass)
+          ('agentostat.reviews'::regclass,'agentostat.changes'::regclass,
+           'agentostat.rollouts'::regclass)
     """)
     if not ok:
         raise PermissionError("Unsafe runtime role or row policy")
@@ -262,7 +278,7 @@ def api(region: str, access: Access, dsn: str, *, size: int = 4) -> FastAPI:
 
     @server.post("/v1/{operation}")
     async def execute(request: Request, operation: str) -> JSONResponse:
-        if operation not in {"submit", "review", "read", "erase", "export"}:
+        if operation not in OPERATIONS | {"submit", "review", "read", "erase", "export"}:
             raise HTTPException(404)
         if slots.locked():
             raise HTTPException(429)
@@ -282,7 +298,12 @@ def api(region: str, access: Access, dsn: str, *, size: int = 4) -> FastAPI:
                         raise HTTPException(413)
                     data.extend(chunk)
                 async with transaction(server.state.pool, p) as conn:
-                    result = await perform(conn, p, operation, bytes(data))
+                    if operation in OPERATIONS:
+                        result = await record(
+                            conn, p, boundary(p), operation, unpack(bytes(data)), access.path
+                        )
+                    else:
+                        result = await perform(conn, p, operation, bytes(data))
                     if await access(request) != p:
                         raise HTTPException(403)
                 return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -310,5 +331,9 @@ def app() -> FastAPI:
 
 if __name__ == "__main__":
     asyncio.run(
-        migrate(os.environ["AGENTOSTAT_MIGRATOR_URL"], os.environ["AGENTOSTAT_RUNTIME_ROLE"])
+        migrate(
+            os.environ["AGENTOSTAT_MIGRATOR_URL"],
+            os.environ["AGENTOSTAT_RUNTIME_ROLE"],
+            upgrade=os.getenv("AGENTOSTAT_UPGRADE_ROLLOUTS") == "1",
+        )
     )

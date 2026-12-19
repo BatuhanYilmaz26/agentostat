@@ -19,6 +19,8 @@ class Principal:
     capabilities: frozenset[str]
     subject: str = ""
     client: str = ""
+    token_id: str = ""
+    token_expiry: int = 0
 
 
 class Quota:
