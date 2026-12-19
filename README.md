@@ -44,6 +44,14 @@ The [OTLP JSON importer](src/quality_engine/replay/otel_importer.py) accepts one
 
 Use only synthetic or pre-redacted opaque identifiers. Other span attributes are discarded. The importer cannot detect personal data encoded in IDs or derive business facts from arbitrary GenAI spans. It never fetches references. Inspect the [portable schema](src/quality_engine/schemas/replay.py) for limits and [Node example](examples/producer.ts) for direct JSONL.
 
+## Sample a review queue
+
+```powershell
+uv run --offline --no-sync python -m quality_engine.replay.cli review docs/contracts/candidate.jsonl --seed 42 --floor 1
+```
+
+A successful export returns 0 even when the queue contains failures. Use replay and compare for CI. Keep run IDs unique. Supply a fraction in (0, 1] for the random cohort. Failures and incomplete checks are always selected. The optional `--labels` JSON maps case IDs to lists of `reviewer`, `criterion`, `event_id` and Boolean `passed` records. See [the nine criteria](src/quality_engine/review.py). Unresolved judgments remain unknown. Two different reviewer IDs cannot establish independence by themselves. Supply the number of absent runs via `--missing`. Estimates assume a complete sampling frame, independently chosen seed and complete selected outcomes.
+
 ## Compare two retrieval methods
 
 Use Python 3.12+ and uv from a Git checkout. The development run was on Python 3.14. For the retrieval experiment, only the RAG extra is needed. No Docker, model weights, API keys or cloud account are required after setup.

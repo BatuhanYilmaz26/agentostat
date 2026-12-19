@@ -172,6 +172,6 @@ class QualityInsight(BaseModel):
         now: datetime | None = None,
         resolve_after_days: int = 14,
     ) -> bool:
-        """Return True once unseen for 14+ days (AQuA auto-RESOLVED rule)."""
+        """Return True once unseen for 14+ days (review reminder only)."""
         current = now or datetime.now(UTC)
         return (current - self.last_seen_at) >= timedelta(days=resolve_after_days)

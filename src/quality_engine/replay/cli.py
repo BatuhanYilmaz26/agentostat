@@ -31,6 +31,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    audit = sub.add_parser("review", help="Sample a scoped suite for independent review.")
+    audit.add_argument("suite", type=Path)
+    audit.add_argument("--seed", type=int, required=True)
+    audit.add_argument("--floor", type=float, required=True)
+    audit.add_argument("--labels", type=Path)
+    audit.add_argument("--missing", type=int, default=0)
+    audit.add_argument("--output", type=Path)
     otel = sub.add_parser("import-otel", help="Project approved OTLP JSON spans to JSONL.")
     otel.add_argument("export", type=Path)
     otel.add_argument("--output", type=Path, required=True)
@@ -106,6 +113,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_INVALID
 
     try:
+        if args.command == "review":
+            from pydantic import TypeAdapter
+
+            from quality_engine.review import Label, review
+
+            labels = None
+            if args.labels:
+                with args.labels.open("rb") as source:
+                    raw = source.read(MAX_REPORT_BYTES + 1)
+                if len(raw) > MAX_REPORT_BYTES:
+                    raise ValueError("Oversized label file")
+                labels = TypeAdapter(dict[str, list[Label]]).validate_python(
+                    json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+                )
+            result = review(
+                load_replay_suite(args.suite),
+                seed=args.seed,
+                floor=args.floor,
+                labels=labels,
+                missing=args.missing,
+            )
+            body = result.model_dump_json(indent=2) + "\n"
+            if args.output:
+                _write_text(args.output, body)
+            else:
+                print(body, end="")
+            return EXIT_PASS
         if args.command == "import-otel":
             data = import_otel(args.export)
             args.output.parent.mkdir(parents=True, exist_ok=True)
