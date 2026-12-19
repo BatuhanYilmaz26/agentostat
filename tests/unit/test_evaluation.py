@@ -99,3 +99,43 @@ def test_versioned_source_families() -> None:
             freeze([*cases, bad])
     with pytest.raises(ValueError):
         Goal("demo", 5000, 2000, 1).synthesize(True)
+
+
+def test_synthetic_search_and_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from quality_engine.evaluation import Transfer
+    from quality_engine.synthesis import search
+
+    goal = Goal("demo", 5000, 2000, 1)
+    step = Transfer("demo", 2000, 1, True, "intent")
+    proposals = [
+        (replace(step, approved=False),),
+        (replace(step, amount=20000),),
+        (step, replace(step, key="other")),
+    ]
+    result = search(goal, proposals, budget=6, fanout=3)
+    assert [r.feedback for r in result.attempts] == [
+        "grant",
+        "amount",
+        "wrong_terminal_state",
+        "accepted",
+        "accepted",
+    ]
+    assert result.executions == 6 and result.request and result.selected == 3
+    assert result == search(goal, proposals, budget=6, fanout=3)
+    blocked = search(goal, proposals, budget=5, fanout=3)
+    assert blocked.stop == "budget" and blocked.selected is None and not blocked.request
+    denied = search(goal, [proposals[0], proposals[0]], budget=6)
+    assert denied.stop == "no_progress" and denied.executions == 1 and not denied.request
+    with pytest.raises(ValueError):
+        search(goal, [(step,)], budget=0)
+    with pytest.raises(ValueError):
+        search(goal, [(replace(step, amount=True),)], budget=3)
+    monkeypatch.setattr(Goal, "execute", lambda self, steps: (3000, 1, "accepted"))
+    invalid = search(goal, [proposals[0]], budget=4)
+    assert invalid.attempts[0].feedback == "invalid_preconditions" and not invalid.request
+    states = iter([(3000, 1, "accepted"), (5000, 0, "accepted")])
+    monkeypatch.setattr(Goal, "execute", lambda self, steps: next(states))
+    with pytest.raises(ValueError, match="Unstable"):
+        search(goal, [(step,)], budget=2)

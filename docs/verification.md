@@ -249,3 +249,7 @@ The [workload tests](../tests/unit/test_business.py) exercise JSONL and OTLP par
 ## Evaluation accounting
 
 The [calibration tests](../tests/unit/test_evaluation.py) check exact zero and one, a bin edge, null empty rates, a disputed vote, a missing second label, the raw fallback and the scaled comparison. They reject invalid probabilities, wholly disputed validation, relabeled families, unversioned documents and reused source lineages. The offline summary includes all six synthetic ledger outcomes and the fit and validation counts.
+
+## Synthetic transfer search
+
+[Search tests](../tests/unit/test_evaluation.py) rejected missing approval, the wrong amount and duplicate debit. Two repaired proposals passed. The shorter one repeated on clean state at execution six. A budget of five withheld selection. The tests also supplied a false success response and an unstable confirmation and verified both were blocked.

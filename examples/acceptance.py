@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,9 @@ from examples.business_replay import example
 from examples.draft_review import demonstrate
 from examples.evaluate import evaluate
 from examples.optimizer_benchmark import benchmark, fixture
-from quality_engine.evaluation import Goal, Label, calibration_report
+from quality_engine.evaluation import Goal, Label, Transfer, calibration_report
 from quality_engine.replay.cli import main as replay
+from quality_engine.synthesis import search as search_transfers
 
 
 def expect(status: int, expected: int) -> None:
@@ -114,7 +116,22 @@ def walkthrough(root: Path) -> dict[str, Any]:
             Label("v_c", 0.5, True, False),
         ],
     )
-    ledger = Goal("demo", 5000, 2000, 1).synthesize()
+    goal = Goal("demo", 5000, 2000, 1)
+    ledger = goal.synthesize()
+    step = Transfer("demo", 2000, 1, True, "fixture")
+    plan = search_transfers(
+        goal,
+        [
+            (replace(step, approved=False),),
+            (replace(step, amount=20000),),
+            (step, replace(step, key="second")),
+        ],
+        budget=6,
+        fanout=3,
+    )
+    if plan.selected is None or plan.executions > 6:
+        raise RuntimeError("No verified candidate")
+    (root / "transfers.json").write_text(json.dumps(asdict(plan), indent=2), encoding="utf-8")
     if ledger["duplicate_effect"] != "wrong_terminal_state" or ledger["retry"] != "accepted":
         raise RuntimeError("Unexpected sandbox result")
     search = benchmark(root / "search", fixture())
