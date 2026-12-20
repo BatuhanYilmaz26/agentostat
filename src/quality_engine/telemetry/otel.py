@@ -64,6 +64,24 @@ class SessionTrajectory(BaseModel):
         """Return spans ending in error status or carrying an `error.type` attribute."""
         return [s for s in self.spans if s.status == "error" or "error.type" in s.attributes]
 
+    def orphan_span_ids(self) -> list[str]:
+        """Return span IDs referencing a missing parent span within this trajectory."""
+        known = {s.span_id for s in self.spans}
+        return [
+            s.span_id
+            for s in self.spans
+            if s.parent_span_id is not None and s.parent_span_id not in known
+        ]
+
+    @property
+    def is_trace_complete(self) -> bool:
+        """True when spans exist, at least one root is present, and no parent links are broken."""
+        return (
+            bool(self.spans)
+            and any(s.parent_span_id is None for s in self.spans)
+            and not (self.orphan_span_ids())
+        )
+
 
 def build_tracer_provider(
     service_name: str = "agentostat",

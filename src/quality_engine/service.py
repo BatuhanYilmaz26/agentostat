@@ -71,7 +71,10 @@ def create_replay_app(
                     if principal.region != region or "replay" not in principal.capabilities:
                         raise HTTPException(403)
                     quota.check(principal)
-                    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                    if (
+                        request.headers.get("content-type", "").split(";")[0].strip().lower()
+                        != "application/json"
+                    ):
                         raise HTTPException(415)
                     body = bytearray()
                     async for chunk in request.stream():
@@ -93,7 +96,12 @@ def create_replay_app(
                     "inconclusive": report.inconclusive,
                 }
                 return JSONResponse(
-                    report.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+                    report.model_dump(mode="json"),
+                    headers={
+                        "Cache-Control": "no-store",
+                        "X-Content-Type-Options": "nosniff",
+                        "Referrer-Policy": "no-referrer",
+                    },
                 )
             except TimeoutError:
                 raise HTTPException(408) from None

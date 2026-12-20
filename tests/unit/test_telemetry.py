@@ -283,3 +283,40 @@ def test_grouping_separates_runs_and_unknown_revisions() -> None:
         ("two", "p", "v2"),
         ("one", "q", "v1"),
     ]
+
+
+def test_session_trajectory_completeness_and_orphan_detection() -> None:
+    from quality_engine.telemetry.otel import NormalizedSpan, SessionTrajectory
+
+    root = NormalizedSpan(
+        trace_id="t1",
+        span_id="s1",
+        parent_span_id=None,
+        name="root",
+        start_time_ns=1,
+        end_time_ns=5,
+    )
+    child = NormalizedSpan(
+        trace_id="t1",
+        span_id="s2",
+        parent_span_id="s1",
+        name="child",
+        start_time_ns=2,
+        end_time_ns=4,
+    )
+    orphan = NormalizedSpan(
+        trace_id="t1",
+        span_id="s3",
+        parent_span_id="missing_parent",
+        name="orphan",
+        start_time_ns=3,
+        end_time_ns=4,
+    )
+    complete = SessionTrajectory(conversation_id="c1", spans=[root, child])
+    assert complete.is_trace_complete is True and complete.orphan_span_ids() == []
+
+    incomplete = SessionTrajectory(conversation_id="c1", spans=[root, child, orphan])
+    assert incomplete.is_trace_complete is False and incomplete.orphan_span_ids() == ["s3"]
+
+    no_root = SessionTrajectory(conversation_id="c1", spans=[child])
+    assert no_root.is_trace_complete is False and no_root.orphan_span_ids() == ["s2"]

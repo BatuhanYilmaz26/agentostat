@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
+from urllib.parse import quote
 
 import httpx
 
@@ -53,21 +54,27 @@ def _iso_to_ns(value: str | None) -> int:
     return int(dt.timestamp() * 1_000_000_000)
 
 
+MAX_TELEMETRY_PAGE_BYTES = 8 * 1024 * 1024
+
+
 async def _fetch_rows(
     client: httpx.AsyncClient,
     path: str,
     params: dict[str, str | int],
     limit: int,
 ) -> list[dict[str, Any]]:
-    """Read bounded pages and reject incomplete or looping cursors."""
+    """Read bounded pages and reject incomplete, oversized, or looping cursors."""
     if limit <= 0:
         raise ValueError("Span limit must be positive.")
+    query = dict(params)
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     while len(rows) < limit:
-        params["limit"] = min(limit - len(rows), 100)
-        response = await client.get(path, params=params)
+        query["limit"] = min(limit - len(rows), 100)
+        response = await client.get(path, params=query)
         response.raise_for_status()
+        if len(response.content) > MAX_TELEMETRY_PAGE_BYTES:
+            raise TelemetryStoreError("Telemetry page exceeds size limit.")
         data = response.json()
         page = data["data"]
         if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
@@ -79,7 +86,7 @@ async def _fetch_rows(
         if not page or not isinstance(cursor, str) or cursor in seen:
             raise TelemetryStoreError("Invalid telemetry cursor.")
         seen.add(cursor)
-        params["cursor"] = cursor
+        query["cursor"] = cursor
     return rows[:limit]
 
 
@@ -118,8 +125,9 @@ class PhoenixTelemetryAdapter:
             "sort": "start_time",
         }
         try:
+            encoded_project = quote(self._project_name, safe="")
             rows = await _fetch_rows(
-                self._client, f"/v1/projects/{self._project_name}/spans", params, limit
+                self._client, f"/v1/projects/{encoded_project}/spans", params, limit
             )
             records: list[tuple[str, NormalizedSpan]] = []
             for row in rows:

@@ -290,7 +290,10 @@ def api(region: str, access: Access, dsn: str, *, size: int = 4) -> FastAPI:
                 if not p.subject or p.region != region or operation not in p.capabilities:
                     raise HTTPException(403)
                 quota.check(p)
-                if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                if (
+                    request.headers.get("content-type", "").split(";")[0].strip().lower()
+                    != "application/json"
+                ):
                     raise HTTPException(415)
                 data = bytearray()
                 async for chunk in request.stream():
@@ -306,7 +309,14 @@ def api(region: str, access: Access, dsn: str, *, size: int = 4) -> FastAPI:
                         result = await perform(conn, p, operation, bytes(data))
                     if await access(request) != p:
                         raise HTTPException(403)
-                return JSONResponse(result, headers={"Cache-Control": "no-store"})
+                return JSONResponse(
+                    result,
+                    headers={
+                        "Cache-Control": "no-store",
+                        "X-Content-Type-Options": "nosniff",
+                        "Referrer-Policy": "no-referrer",
+                    },
+                )
         except (ValueError, RecursionError, OverflowError):
             raise HTTPException(422, detail="Invalid review input") from None
         except (

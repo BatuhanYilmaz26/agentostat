@@ -45,6 +45,7 @@ class Projection:
         TypeAdapter(DigestToken).validate_python(self.boundary)
         db = sqlite3.connect(self.path)
         try:
+            db.execute("PRAGMA busy_timeout=5000")
             db.executescript("""
             CREATE TABLE IF NOT EXISTS watermark(
               scope TEXT PRIMARY KEY,head INTEGER,updated INTEGER);
@@ -168,6 +169,19 @@ class Projection:
                 buf.extend(chunk)
         self.apply(bytes(buf))
         return self.summary()
+
+    def pull_all(self, client: httpx.Client, token: str, *, max_pages: int = 100) -> dict[str, int]:
+        """Drain bounded pages until the cursor stops advancing."""
+        if type(max_pages) is not int or not 1 <= max_pages <= 1000:
+            raise ValueError("Invalid page limit")
+        before = self.summary()["after"]
+        latest = self.summary()
+        for _ in range(max_pages):
+            latest = self.pull(client, token)
+            if latest["after"] == before:
+                break
+            before = latest["after"]
+        return latest
 
 
 if __name__ == "__main__":

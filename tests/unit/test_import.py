@@ -50,3 +50,36 @@ def test_invalid_projection(tmp_path: Path, bad: str, capsys: pytest.CaptureFixt
     src.write_text(data)
     assert main(["import-otel", str(src), "--output", str(dest)]) == 2
     assert not dest.exists() and "canary" not in capsys.readouterr().err
+
+
+def test_otlp_partial_success_and_completeness_report(tmp_path: Path) -> None:
+    import json
+
+    from quality_engine.replay.otel_importer import import_otel_with_report
+
+    first = example()
+    ev_spans = spans(first)
+    extra_span = {
+        "traceId": "1" * 32,
+        "spanId": "f" * 16,
+        "name": "noise",
+        "attributes": [],
+    }
+    payload = json.loads(otlp([*ev_spans, extra_span]))
+    payload["partialSuccess"] = {"rejectedSpans": "2"}
+    src = tmp_path / "partial.json"
+    src.write_text(json.dumps(payload), encoding="utf-8")
+
+    report = import_otel_with_report(src)
+    assert report.partial_success is True
+    assert report.rejected_spans == 2
+    assert report.total_spans == 4
+    assert report.projected_spans == 3
+    assert report.skipped_spans == 1
+    assert report.cases == 1 and report.incomplete_cases == 0
+
+    payload["partialSuccess"] = {"rejectedSpans": -1}
+    bad = tmp_path / "bad_partial.json"
+    bad.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="rejectedSpans"):
+        import_otel_with_report(bad)

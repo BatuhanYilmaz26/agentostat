@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -121,8 +122,39 @@ def _project(span: dict[str, Any]) -> Projection | None:
     )
 
 
-def import_otel(path: Path) -> str:
-    """Return replayable JSONL only after validating the entire export."""
+@dataclass(frozen=True)
+class OtlpImportReport:
+    """Projected JSONL alongside OTLP partial-success and span-completeness diagnostics."""
+
+    jsonl: str
+    total_spans: int
+    projected_spans: int
+    skipped_spans: int
+    rejected_spans: int
+    cases: int
+    incomplete_cases: int
+
+    @property
+    def partial_success(self) -> bool:
+        return self.rejected_spans > 0
+
+
+def _rejected_spans(root: dict[str, Any]) -> int:
+    partial = root.get("partialSuccess")
+    if partial is None:
+        return 0
+    if not isinstance(partial, dict):
+        raise ValueError("Invalid OTLP partialSuccess object")
+    raw = partial.get("rejectedSpans", 0)
+    if isinstance(raw, str) and raw.isdecimal():
+        return int(raw)
+    if type(raw) is int and raw >= 0:
+        return raw
+    raise ValueError("Invalid OTLP rejectedSpans count")
+
+
+def import_otel_with_report(path: Path) -> OtlpImportReport:
+    """Project OTLP/HTTP JSON into replayable JSONL and report partial-success / span gaps."""
     with path.open("rb") as source:
         raw = source.read(MAX_EXPORT_BYTES + 1)
     if len(raw) > MAX_EXPORT_BYTES:
@@ -130,13 +162,18 @@ def import_otel(path: Path) -> str:
     groups: dict[str, list[Projection]] = {}
     by_span: dict[tuple[str | None, str | None], Projection] = {}
     runs: dict[str, str] = {}
+    total_spans = 0
+    skipped_spans = 0
     try:
         root = json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
         if not isinstance(root, dict):
             raise ValueError("Expected OTLP object")
+        rejected = _rejected_spans(root)
         for span in _spans(root):
+            total_spans += 1
             item = _project(span)
             if item is None:
+                skipped_spans += 1
                 continue
             ev = item.event
             identity = (ev.trace_id, ev.span_id)
@@ -179,4 +216,17 @@ def import_otel(path: Path) -> str:
         envelopes.append(env)
         lines.append(line)
     run_replay_suite(envelopes)
-    return "".join(lines)
+    return OtlpImportReport(
+        jsonl="".join(lines),
+        total_spans=total_spans,
+        projected_spans=len(by_span),
+        skipped_spans=skipped_spans,
+        rejected_spans=rejected,
+        cases=len(envelopes),
+        incomplete_cases=sum(not env.complete for env in envelopes),
+    )
+
+
+def import_otel(path: Path) -> str:
+    """Return replayable JSONL only after validating the entire export."""
+    return import_otel_with_report(path).jsonl

@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -123,6 +124,7 @@ class Generation:
     text: str
     input_tokens: int
     output_tokens: int
+    observed_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -210,3 +212,157 @@ class Bedrock:
         ):
             raise ValueError("Incomplete or blocked output")
         return Generation(self.model, text, usage["inputTokens"], usage["outputTokens"])
+
+
+@dataclass(frozen=True)
+class AzureFoundry:
+    """Caller-owned regional Azure AI Foundry / Azure OpenAI v1 runtime without a gateway."""
+
+    client: httpx.AsyncClient
+    resource: str
+    region: str
+    deployment: str
+    expected_model: str
+    approved_deployments: frozenset[tuple[str, str, str, str]]
+    token_provider: Callable[[], Awaitable[str]]
+
+    def _check(self, prompt: str) -> None:
+        if (
+            (self.resource, self.region, self.deployment, self.expected_model)
+            not in self.approved_deployments
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", self.resource)
+            or not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", self.region)
+            or self.region == "global"
+            or not self.deployment
+            or "latest" in self.deployment.lower()
+            or "latest" in self.expected_model.lower()
+            or not 1 <= len(prompt) <= 16000
+        ):
+            raise ValueError("Unapproved Azure Foundry configuration or input")
+
+    async def generate(self, prompt: str, *, max_tokens: int = 512) -> Generation:
+        self._check(prompt)
+        if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
+            raise ValueError("Invalid token budget")
+        token = await self.token_provider()
+        if not token or len(token) > 32768 or any(c.isspace() for c in token):
+            raise ValueError("Invalid bearer token")
+        url = f"https://{self.resource}.openai.azure.com/openai/v1/chat/completions"
+        payload = {
+            "model": self.deployment,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_completion_tokens": max_tokens,
+        }
+        async with asyncio.timeout(30):
+            async with self.client.stream(
+                "POST",
+                url,
+                headers={"Authorization": "Bearer " + token},
+                json=payload,
+                follow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    raise ValueError("Azure Foundry rejected request")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 1048576:
+                        raise ValueError("Oversized provider response")
+                    body.extend(chunk)
+        try:
+            raw = json.loads(body, object_pairs_hook=reject_duplicate_keys)
+            (choice,) = raw["choices"]
+            observed = raw["model"]
+            finish = choice["finish_reason"]
+            text = choice["message"]["content"]
+            usage = raw["usage"]
+            in_tok, out_tok = usage["prompt_tokens"], usage["completion_tokens"]
+        except (TypeError, KeyError, ValueError, RecursionError, OverflowError):
+            raise ValueError("Invalid Azure Foundry response") from None
+        if (
+            observed != self.expected_model
+            or finish != "stop"
+            or not isinstance(text, str)
+            or not text
+            or any(type(n) is not int or n < 0 for n in (in_tok, out_tok))
+        ):
+            raise ValueError("Incomplete, filtered, or mismatched Azure Foundry output")
+        return Generation(self.deployment, text, in_tok, out_tok, observed_model=observed)
+
+
+@dataclass(frozen=True)
+class VertexAI:
+    """Caller-owned regional Google Vertex AI publisher-model runtime without a gateway."""
+
+    client: httpx.AsyncClient
+    project: str
+    region: str
+    model: str
+    expected_model: str
+    approved_deployments: frozenset[tuple[str, str, str, str]]
+    token_provider: Callable[[], Awaitable[str]]
+
+    def _check(self, prompt: str) -> None:
+        if (
+            (self.project, self.region, self.model, self.expected_model)
+            not in self.approved_deployments
+            or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", self.project)
+            or not re.fullmatch(r"[a-z]+-[a-z]+[0-9]+", self.region)
+            or self.region == "global"
+            or not self.model
+            or ":" in self.model
+            or "latest" in self.model.lower()
+            or "latest" in self.expected_model.lower()
+            or not 1 <= len(prompt) <= 16000
+        ):
+            raise ValueError("Unapproved Vertex AI configuration or input")
+
+    async def generate(self, prompt: str, *, max_tokens: int = 512) -> Generation:
+        self._check(prompt)
+        if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
+            raise ValueError("Invalid token budget")
+        token = await self.token_provider()
+        if not token or len(token) > 32768 or any(c.isspace() for c in token):
+            raise ValueError("Invalid bearer token")
+        url = (
+            f"https://{self.region}-aiplatform.googleapis.com/v1/projects/{self.project}"
+            f"/locations/{self.region}/publishers/google/models/{self.model}:generateContent"
+        )
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": max_tokens},
+        }
+        async with asyncio.timeout(30):
+            async with self.client.stream(
+                "POST",
+                url,
+                headers={"Authorization": "Bearer " + token},
+                json=payload,
+                follow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    raise ValueError("Vertex AI rejected request")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 1048576:
+                        raise ValueError("Oversized provider response")
+                    body.extend(chunk)
+        try:
+            raw = json.loads(body, object_pairs_hook=reject_duplicate_keys)
+            (candidate,) = raw["candidates"]
+            (part,) = candidate["content"]["parts"]
+            observed = raw["modelVersion"]
+            finish = candidate["finishReason"]
+            text = part["text"]
+            usage = raw["usageMetadata"]
+            in_tok, out_tok = usage["promptTokenCount"], usage["candidatesTokenCount"]
+        except (TypeError, KeyError, ValueError, RecursionError, OverflowError):
+            raise ValueError("Invalid Vertex AI response") from None
+        if (
+            observed != self.expected_model
+            or finish != "STOP"
+            or not isinstance(text, str)
+            or not text
+            or any(type(n) is not int or n < 0 for n in (in_tok, out_tok))
+        ):
+            raise ValueError("Incomplete, filtered, or mismatched Vertex AI output")
+        return Generation(self.model, text, in_tok, out_tok, observed_model=observed)
