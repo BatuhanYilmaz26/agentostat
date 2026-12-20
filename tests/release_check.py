@@ -34,6 +34,21 @@ def verify_metadata(raw: bytes) -> None:
         raise ValueError("Invalid license metadata")
 
 
+def _runtime_purelib(root: Path) -> str:
+    """Resolve the reviewed runtime purelib even when launched via an ephemeral `uv --with` venv."""
+    current = Path(sysconfig.get_path("purelib"))
+    if (current / "asyncpg").exists():
+        return str(current)
+    venv = root / ".venv" / ("Lib/site-packages" if os.name == "nt" else "lib")
+    if os.name == "nt" and (venv / "asyncpg").exists():
+        return str(venv)
+    if venv.exists():
+        for candidate in sorted(venv.glob("python*/site-packages")):
+            if (candidate / "asyncpg").exists():
+                return str(candidate)
+    return str(current)
+
+
 def installed_smoke(wheel: Path, expected: str) -> None:
     """Install only the inspected local artifact. Borrow already reviewed dependencies."""
     if digest(wheel) != expected or not wheel.name.endswith("-py3-none-any.whl"):
@@ -89,9 +104,7 @@ def installed_smoke(wheel: Path, expected: str) -> None:
             raise ValueError("Unexpected install environment")
         # A plain path appends dependencies after our installation, without running
         # editable hooks or other .pth files from the original environment.
-        (pure / "reviewed_runtime.pth").write_text(
-            sysconfig.get_path("purelib") + "\n", encoding="utf-8"
-        )
+        (pure / "reviewed_runtime.pth").write_text(_runtime_purelib(root) + "\n", encoding="utf-8")
         subprocess.run(
             [
                 python,
@@ -206,7 +219,7 @@ def verify(target: Path, *, install_check: bool = False) -> None:
                     "entry,=dist.entry_points.select(group='console_scripts',name='agentostat');"
                     "entry.load()()",
                     str(path),
-                    sysconfig.get_path("purelib"),
+                    _runtime_purelib(root),
                     "replay",
                     str(root / "docs/contracts/candidate.jsonl"),
                 ],
