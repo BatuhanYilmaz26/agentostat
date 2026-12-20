@@ -215,7 +215,15 @@ class Snapshot:
             path, lines = anchor.rsplit(":", 1)
             start, end = map(int, lines.split("-"))
             source = self.files.get(record.fault_layer, {}).get(path, "")
-            if end > len(source.splitlines()) or path.startswith("/") or ".." in path.split("/"):
+            if (
+                start < 1
+                or end < start
+                or end > len(source.splitlines())
+                or path.startswith("/")
+                or "\\" in path
+                or ":" in path
+                or ".." in path.split("/")
+            ):
                 raise ValueError("Unknown source range")
         return canonical_digest(
             [case.model_dump(mode="json"), record.model_dump(mode="json"), source]
@@ -259,3 +267,134 @@ class Incident(BaseModel):
         return type(self)(
             cluster=self.cluster, runs=self.runs, closures=(*self.closures, fix), resolved=True
         )
+
+
+class IncidentDiagnosis(BaseModel):
+    """Validated five-layer diagnosis linked to one incident cluster; verified separately."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    cluster: DigestToken
+    diagnosis_digest: DigestToken
+    record: RCARecord
+    reproduction_digest: DigestToken | None = None
+
+    @property
+    def verified(self) -> bool:
+        return self.reproduction_digest is not None
+
+
+class IncidentTracker:
+    """Multi-run incident clustering, recurrence tracking, and diagnosis coordinator."""
+
+    def __init__(self) -> None:
+        self._incidents: dict[str, Incident] = {}
+        self._operations: dict[str, set[str]] = defaultdict(set)
+        self._reopened: dict[str, int] = defaultdict(int)
+        self._diagnoses: dict[str, IncidentDiagnosis] = {}
+
+    def ingest(
+        self,
+        audit: Audit,
+        *,
+        operation_ids: Mapping[str, str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Ingest one `Audit` and return lists of new, recurring, and reopened cluster IDs."""
+        new_clusters: list[str] = []
+        recurring: list[str] = []
+        reopened: list[str] = []
+        for row in audit.rows:
+            if row.outcome != "fail":
+                continue
+            op_id = (operation_ids or {}).get(row.case_id, row.run_id)
+            for cluster in row.clusters:
+                self._operations[cluster].add(op_id)
+                existing = self._incidents.get(cluster)
+                if existing is None:
+                    self._incidents[cluster] = Incident(cluster=cluster).observe(row)
+                    new_clusters.append(cluster)
+                else:
+                    was_resolved = existing.resolved
+                    updated = existing.observe(row)
+                    self._incidents[cluster] = updated
+                    if updated is not existing:
+                        if was_resolved:
+                            self._reopened[cluster] += 1
+                            reopened.append(cluster)
+                        else:
+                            recurring.append(cluster)
+        return {
+            "new": sorted(set(new_clusters)),
+            "recurring": sorted(set(recurring)),
+            "reopened": sorted(set(reopened)),
+        }
+
+    def attach_diagnosis(
+        self,
+        cluster: str,
+        case: ReplayEnvelope,
+        snapshot: Snapshot,
+        record: RCARecord,
+    ) -> IncidentDiagnosis:
+        """Validate a read-only 5-layer RCA record against its snapshot (stays unverified)."""
+        if cluster not in self._incidents:
+            raise ValueError("Unknown incident cluster")
+        if record.verified:
+            raise ValueError("Diagnosis must start unverified until independent reproduction")
+        digest = snapshot.validate(case, record)
+        diag = IncidentDiagnosis(cluster=cluster, diagnosis_digest=digest, record=record)
+        self._diagnoses[cluster] = diag
+        return diag
+
+    def verify_diagnosis(self, cluster: str, reproduction_digest: str) -> IncidentDiagnosis:
+        """Record an independently executed reproduction digest for an existing diagnosis."""
+        existing = self._diagnoses.get(cluster)
+        if existing is None:
+            raise ValueError("No diagnosis attached to cluster")
+        updated = existing.model_copy(update={"reproduction_digest": reproduction_digest})
+        self._diagnoses[cluster] = updated
+        return updated
+
+    def resolve(
+        self,
+        cluster: str,
+        *,
+        fix: ScopeToken,
+        healthy: bool,
+        missing_ingested: int,
+        exposure: int,
+        minimum: int,
+        regression_passed: bool,
+    ) -> Incident:
+        """Close an incident only with healthy ingestion (missing==0), exposure, and regression."""
+        incident = self._incidents.get(cluster)
+        if incident is None:
+            raise ValueError("Unknown incident cluster")
+        if type(missing_ingested) is not int or missing_ingested != 0:
+            raise ValueError("Ingestion gap prevents incident resolution")
+        closed = incident.close(
+            fix=fix,
+            healthy=healthy,
+            exposure=exposure,
+            minimum=minimum,
+            regression_passed=regression_passed,
+        )
+        self._incidents[cluster] = closed
+        return closed
+
+    def summary(self) -> dict[str, dict[str, object]]:
+        """Report unique runs, unique operations, reopen counts, and verification status."""
+        return {
+            cid: {
+                "unique_runs": len(inc.runs),
+                "unique_operations": len(self._operations[cid]),
+                "resolved": inc.resolved,
+                "closures": list(inc.closures),
+                "reopened_count": self._reopened[cid],
+                "diagnosed": cid in self._diagnoses,
+                "diagnosis_verified": (
+                    self._diagnoses[cid].verified if cid in self._diagnoses else False
+                ),
+            }
+            for cid, inc in sorted(self._incidents.items())
+        }

@@ -88,6 +88,99 @@ def test_snapshot() -> None:
         mechanism="omission",
     )
     assert snap.validate(case, r).startswith("sha256:") and r.verified is False
-    for patch in ({"anchor": "prompt:1-2"}, {"snapshot_revision": "fake"}):
+    for patch in (
+        {"anchor": "prompt:1-2"},
+        {"snapshot_revision": "fake"},
+        {"anchor": "C:\\prompt:1-1"},
+    ):
         with pytest.raises(ValueError):
             snap.validate(case, r.model_copy(update=patch))
+
+
+def test_incident_tracker_lifecycle_and_diagnosis() -> None:
+    from quality_engine.review import IncidentTracker
+
+    rev = RevisionSet(agent="rev1", corpus="kb1")
+    cases = load_replay_suite(Path("docs/contracts/cases.jsonl"))
+    # Select two failing cases with unique run IDs and known revisions.
+    failing = []
+    for idx, case in enumerate(cases[:2]):
+        scope = case.scope.model_copy(update={"run_id": f"run_{idx}"})
+        failing.append(
+            case.model_copy(
+                update={
+                    "scope": scope,
+                    "revisions": rev,
+                    "events": [
+                        e.model_copy(update={"scope": scope, "revisions": rev}) for e in case.events
+                    ],
+                }
+            )
+        )
+    audit1 = review([failing[0]], seed=1, floor=1.0)
+    tracker = IncidentTracker()
+    delta1 = tracker.ingest(audit1, operation_ids={failing[0].case_id: "op_shared"})
+    assert len(delta1["new"]) == 1 and not delta1["recurring"] and not delta1["reopened"]
+    cid = delta1["new"][0]
+
+    # Attach validated 5-layer RCA diagnosis; starts unverified until separate reproduction.
+    snap = Snapshot(
+        rev, {FaultLayer.PROMPT_INSTRUCTION: {"prompt": "line1"}}, frozenset(), frozenset()
+    )
+    rca = RCARecord(
+        snapshot_revision="rev1",
+        kb_version="kb1",
+        fault_layer=FaultLayer.PROMPT_INSTRUCTION,
+        anchor="prompt:1-1",
+        mechanism="missing_check",
+    )
+    diag = tracker.attach_diagnosis(cid, failing[0], snap, rca)
+    assert not diag.verified
+    with pytest.raises(ValueError, match="unverified"):
+        tracker.attach_diagnosis(cid, failing[0], snap, rca.model_copy(update={"verified": True}))
+    verified_diag = tracker.verify_diagnosis(cid, "sha256:" + "a" * 64)
+    assert verified_diag.verified
+
+    # Ingestion gap (missing_ingested > 0) must block closure even if healthy=True.
+    with pytest.raises(ValueError, match="Ingestion gap"):
+        tracker.resolve(
+            cid,
+            fix="rev2",
+            healthy=True,
+            missing_ingested=1,
+            exposure=100,
+            minimum=50,
+            regression_passed=True,
+        )
+    tracker.resolve(
+        cid,
+        fix="rev2",
+        healthy=True,
+        missing_ingested=0,
+        exposure=100,
+        minimum=50,
+        regression_passed=True,
+    )
+    assert tracker.summary()[cid]["resolved"] is True
+
+    # Recurrence on a new run with the same operation ID reopens incident & separates counts.
+    recur_case = failing[0].model_copy(
+        update={
+            "scope": failing[0].scope.model_copy(update={"run_id": "run_recur"}),
+            "events": [
+                e.model_copy(
+                    update={"scope": failing[0].scope.model_copy(update={"run_id": "run_recur"})}
+                )
+                for e in failing[0].events
+            ],
+        }
+    )
+    audit2 = review([recur_case], seed=1, floor=1.0)
+    delta2 = tracker.ingest(audit2, operation_ids={recur_case.case_id: "op_shared"})
+    assert delta2["reopened"] == [cid]
+    stats = tracker.summary()[cid]
+    assert stats["unique_runs"] == 2
+    assert stats["unique_operations"] == 1
+    assert stats["reopened_count"] == 1
+    assert stats["resolved"] is False
+    assert stats["diagnosis_verified"] is True

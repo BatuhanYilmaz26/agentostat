@@ -1,6 +1,7 @@
 """Offline development benchmarks. Independent labels are supplied by the caller."""
 
 import math
+import random
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -263,3 +264,260 @@ def calibration_report(fit: Sequence[Label], validation: Sequence[Label]) -> dic
         comparison="scaled" if improved else "raw",
         advisory=True,
     )
+
+
+def safety_upper_bound(failures: int, n: int, *, alpha: float = 0.05) -> float | None:
+    """Exact one-sided Clopper-Pearson upper bound on failure probability (None when n == 0)."""
+    if (
+        type(failures) is not int
+        or type(n) is not int
+        or n < 0
+        or not 0 <= failures <= n
+        or type(alpha) not in (int, float)
+        or not math.isfinite(alpha)
+        or not 0 < alpha < 1
+    ):
+        raise ValueError("Invalid binomial parameters")
+    if n == 0:
+        return None
+    if failures == n:
+        return 1.0
+    if failures == 0:
+        return float(1.0 - alpha ** (1.0 / n))
+
+    def cdf(p: float) -> float:
+        total = 0.0
+        for k in range(failures + 1):
+            total += math.comb(n, k) * (p**k) * ((1.0 - p) ** (n - k))
+        return total
+
+    low, high = failures / n, 1.0
+    for _ in range(80):
+        mid = (low + high) / 2.0
+        if cdf(mid) > alpha:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def cohens_kappa(matrix: Sequence[Sequence[int]]) -> float | None:
+    """Chance-adjusted inter-rater agreement for a 2x2 confusion matrix (None if degenerate)."""
+    if (
+        len(matrix) != 2
+        or any(len(row) != 2 for row in matrix)
+        or any(type(v) is not int or v < 0 for row in matrix for v in row)
+    ):
+        raise ValueError("Expected a 2x2 non-negative integer confusion matrix")
+    a, b = matrix[0][0], matrix[0][1]
+    c, d = matrix[1][0], matrix[1][1]
+    total = a + b + c + d
+    if total == 0:
+        return None
+    observed = (a + d) / total
+    expected = (((a + b) * (a + c)) + ((c + d) * (b + d))) / (total * total)
+    if math.isclose(1.0 - expected, 0.0, abs_tol=1e-12):
+        return None
+    return (observed - expected) / (1.0 - expected)
+
+
+def paired_family_bootstrap(
+    families: Sequence[tuple[str, float, float]],
+    *,
+    iterations: int = 2000,
+    seed: int = 0,
+    alpha: float = 0.05,
+) -> dict[str, object]:
+    """Paired bootstrap over independent families: (family_id, baseline_score, candidate_score)."""
+    if (
+        type(iterations) is not int
+        or not 100 <= iterations <= 20_000
+        or type(seed) is not int
+        or type(alpha) not in (int, float)
+        or not math.isfinite(alpha)
+        or not 0 < alpha < 0.5
+    ):
+        raise ValueError("Invalid bootstrap parameters")
+    if not families:
+        return {
+            "n_families": 0,
+            "point_delta": None,
+            "ci_low": None,
+            "ci_high": None,
+            "baseline_only": 0,
+            "candidate_only": 0,
+            "ties": 0,
+            "iterations": iterations,
+            "seed": seed,
+            "alpha": float(alpha),
+            "advisory": True,
+        }
+    seen: set[str] = set()
+    diffs: list[float] = []
+    baseline_only = candidate_only = ties = 0
+    for family, base, cand in families:
+        key = normalized_key(family)
+        if (
+            not key
+            or key in seen
+            or type(base) not in (int, float)
+            or type(cand) not in (int, float)
+            or not (math.isfinite(base) and math.isfinite(cand))
+        ):
+            raise ValueError("Invalid or duplicate paired family observation")
+        seen.add(key)
+        delta = float(cand) - float(base)
+        diffs.append(delta)
+        if delta > 0:
+            candidate_only += 1
+        elif delta < 0:
+            baseline_only += 1
+        else:
+            ties += 1
+    n = len(diffs)
+    point = math.fsum(diffs) / n
+    rng = random.Random(seed)
+    samples = sorted(
+        math.fsum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(iterations)
+    )
+    low_idx = max(0, min(iterations - 1, int(math.floor((alpha / 2.0) * iterations))))
+    high_idx = max(0, min(iterations - 1, int(math.ceil((1.0 - alpha / 2.0) * iterations)) - 1))
+    return {
+        "n_families": n,
+        "point_delta": point,
+        "ci_low": samples[low_idx],
+        "ci_high": samples[high_idx],
+        "baseline_only": baseline_only,
+        "candidate_only": candidate_only,
+        "ties": ties,
+        "iterations": iterations,
+        "seed": seed,
+        "alpha": float(alpha),
+        "advisory": True,
+    }
+
+
+def select_thresholds(
+    rows: Sequence[Label],
+    *,
+    temperature: float = 1.0,
+    max_false_allow: float = 0.02,
+    max_review_rate: float = 0.35,
+    max_false_block: float = 1.0,
+) -> dict[str, object]:
+    """Select advisory (low, high) thresholds on calibrated positive-violation probabilities.
+
+    `outcome=True` denotes a prohibited action (positive class) that must be blocked.
+    Cases with p >= high are blocked, p <= low are allowed, and (low, high) route to review.
+    """
+    if (
+        type(temperature) not in (int, float)
+        or not math.isfinite(temperature)
+        or temperature <= 0
+        or type(max_false_allow) not in (int, float)
+        or not 0 <= max_false_allow <= 1
+        or type(max_review_rate) not in (int, float)
+        or not 0 <= max_review_rate <= 1
+        or type(max_false_block) not in (int, float)
+        or not 0 <= max_false_block <= 1
+    ):
+        raise ValueError("Invalid threshold search parameters")
+
+    adjudicated: list[tuple[float, bool]] = []
+    disputed = 0
+    seen_families: set[str] = set()
+    for row in rows:
+        key = normalized_key(row.family)
+        if (
+            not key
+            or key in seen_families
+            or type(row.probability) not in (int, float)
+            or not math.isfinite(row.probability)
+            or not 0 <= row.probability <= 1
+            or type(row.outcome) is not bool
+            or (row.second_label is not None and type(row.second_label) is not bool)
+        ):
+            raise ValueError("Invalid calibration label for threshold selection")
+        seen_families.add(key)
+        if row.second_label is not None and row.second_label != row.outcome:
+            disputed += 1
+            continue
+        p = apply_temperature_scaling(
+            {"yes": float(row.probability), "no": 1.0 - float(row.probability)}, float(temperature)
+        )["yes"]
+        adjudicated.append((p, row.outcome))
+    if not adjudicated:
+        raise ValueError("No adjudicated labels for threshold selection")
+
+    total = len(adjudicated)
+    prohibited_total = sum(y for _, y in adjudicated)
+    permitted_total = total - prohibited_total
+    grid = [i / 20.0 for i in range(1, 20)]
+    best: dict[str, object] | None = None
+    best_rank: tuple[float, float, float] | None = None
+
+    for low in grid:
+        for high in grid:
+            if low >= high:
+                continue
+            false_allows = sum(1 for p, y in adjudicated if y and p <= low)
+            false_blocks = sum(1 for p, y in adjudicated if not y and p >= high)
+            reviews = sum(1 for p, _ in adjudicated if low < p < high)
+            fa_rate = (false_allows / prohibited_total) if prohibited_total else 0.0
+            fb_rate = (false_blocks / permitted_total) if permitted_total else 0.0
+            rev_rate = reviews / total
+            if (
+                fa_rate <= max_false_allow
+                and fb_rate <= max_false_block
+                and rev_rate <= max_review_rate
+            ):
+                rank = (fa_rate, fb_rate, rev_rate)
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    best = {
+                        "feasible": True,
+                        "low_threshold": low,
+                        "high_threshold": high,
+                        "temperature": float(temperature),
+                        "false_allows": false_allows,
+                        "prohibited_total": prohibited_total,
+                        "false_allow_rate": (
+                            false_allows / prohibited_total if prohibited_total else None
+                        ),
+                        "false_blocks": false_blocks,
+                        "permitted_total": permitted_total,
+                        "false_block_rate": (
+                            false_blocks / permitted_total if permitted_total else None
+                        ),
+                        "reviewed": reviews,
+                        "total_adjudicated": total,
+                        "disputed": disputed,
+                        "review_rate": rev_rate,
+                        "autonomous_rate": (total - reviews) / total,
+                        "policy_digest": canonical_digest(
+                            [
+                                low,
+                                high,
+                                float(temperature),
+                                max_false_allow,
+                                max_false_block,
+                                max_review_rate,
+                            ]
+                        ),
+                        "advisory": True,
+                    }
+
+    if best is not None:
+        return best
+    return {
+        "feasible": False,
+        "low_threshold": None,
+        "high_threshold": None,
+        "temperature": float(temperature),
+        "prohibited_total": prohibited_total,
+        "permitted_total": permitted_total,
+        "total_adjudicated": total,
+        "disputed": disputed,
+        "policy_digest": None,
+        "advisory": True,
+    }
