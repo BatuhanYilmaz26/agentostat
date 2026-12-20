@@ -10,17 +10,18 @@ Start with one customer workflow. Import a failed agent run, convert it into a r
 
 | Current path | Strongest evidence in this repository | Unverified boundary |
 | --- | --- | --- |
-| Python, TypeScript, OTLP JSON, HTTP | Local replay parity, signed access tokens and loopback HTTP | Live framework exporters and workload identity |
+| Python, TypeScript, OTLP JSON, HTTP | Local replay parity, OTLP `partialSuccess` diagnostics, signed access tokens and loopback HTTP | Live framework exporters and workload identity |
 | SQLite and Temporal | Local archive, triggered schedules, cancellation, history replay and [effect reconciliation](../examples/durable_sandbox.py) | Multi-node operation and an external sink |
-| Bedrock, Azure OpenAI, Vertex AI and Raven | [Cloud probes](cloud-sandbox.md), CLI and HTTP doubles | Live credentials, costs, residency, refusal and model identity |
+| Bedrock, Azure Foundry, Vertex AI and Raven | Caller-owned runtime adapters (`Bedrock`, `AzureFoundry`, `VertexAI`, `raven`) + [cloud probes](cloud-sandbox.md), CLI and HTTP mock contract tests | Live credentials, costs, residency, refusal and model identity |
+| Authenticated MCP and delegation | Framework-independent [MCP boundary guard](../src/quality_engine/mcp_auth.py) testing audience, origin, revocation, cancellation, and narrowing | Production OAuth resource server and live MCP transport |
 | GEPA and Pydantic Evals | [Synthetic optimization and causal checks](evaluation.md) with the actual libraries | Model-based reflection and independent field labels |
 | PydanticAI, LangGraph, Temporal, FastMCP | Local simulated failure and approval recovery | Authenticated mutation and crash after commit |
 | FastAPI, PostgreSQL and pgvector | Forced row policies, scoped review and approval, recovery, reporting sink and deterministic retrieval | Hosted isolation, scale and semantic accuracy |
-| OTel Collector and Phoenix | Local trace and two redaction patterns | Other exporters and data classes |
+| OTel Collector and Phoenix | Local trace, orphan-span completeness checks and two redaction patterns | Other exporters and data classes |
 | Langfuse trace and prompt readers | Mock HTTP | Actual server version, paging, rate limits and permission boundaries |
 | LiteLLM | Local health and injected Decisions responses | Live generation, probability quality, failover and billing |
 | Review delivery | [Local queue](server.md#private-review-notifications), leased retries and signed reviewer lookup | Host UI, real destination and receiver deduplication |
-| Kubernetes | [Manifest rendering](deployment.md), health probes and offline assertions | Admission, private networking, rollout and rollback in an actual cluster |
+| Kubernetes and containers | [Manifest rendering](deployment.md), hardened [server Dockerfile](../deploy/Dockerfile), health probes and offline assertions | Admission, private networking, rollout and rollback in an actual cluster |
 | Remaining targets below | Proposed | No live provider acceptance |
 
 Offer **native adapters** where the product must translate provider semantics. Offer **protocol compatibility** for shared wire formats, with named implementations tested separately. Offer **deployment recipes** for infrastructure that runs existing components. Keep the distinction in the README and any marketplace listing.

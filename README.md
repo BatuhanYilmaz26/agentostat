@@ -28,10 +28,12 @@ Open the printed folder. Start with comparison.md to see a superseded citation f
 
 | If you want to test | Use |
 | --- | --- |
+| Complete step-by-step manual walkthrough | [Manual testing guide](docs/manual-testing.md) |
+| CLI subcommands, Python modules and HTTP routes | [API and CLI reference](docs/api-reference.md) |
 | Review grants, two independent reviewers and deletion | [Private services](docs/server.md) |
 | Background runs, worker recovery and stopping jobs | [Temporal operations](docs/schedules.md) |
 | Cloud credentials and a cost-bounded test plan | [Three-cloud setup](docs/cloud-sandbox.md) |
-| Kubernetes networking, probes and rollback | [Deployment recipe](docs/deployment.md) |
+| Kubernetes networking, container build, probes and rollback | [Deployment recipe](docs/deployment.md) and [server Dockerfile](deploy/Dockerfile) |
 | Measured results and open release requirements | [Verification ledger](docs/verification.md) |
 
 ## Try the local walkthrough

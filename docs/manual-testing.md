@@ -1,0 +1,90 @@
+# Manual testing guide
+
+This guide walks through every locally verifiable capability in Agentostat without paid credentials or cloud accounts. Run all commands from the repository root.
+
+## 1. Zero-dependency build-evidence check (Python 3.12+)
+
+Uses only the Python standard library to demonstrate a false build-success claim, revision mismatch, and truncated run handling:
+
+```powershell
+python docs/contracts/check_examples.py
+python docs/contracts/test_examples.py
+```
+
+Expected: `check_examples.py` prints eight fixture verdicts (baseline fails with `build_failed`, corrected passes with `build_passed`, missing/truncated return `inconclusive`) and exits `0`; `test_examples.py` passes `OK`.
+
+## 2. Full offline acceptance walkthrough
+
+Runs the end-to-end synthetic pipeline in one command: failure detection, reproduction, 5-layer RCA diagnosis, incident tracking, evidence-first RAG synthesis, ToolGrad transfer search, statistical uncertainty & threshold selection, GEPA vs. simple search, authenticated MCP delegation narrowing, and approval → shadow → canary → rollback simulation.
+
+```powershell
+uv run --offline --no-sync python -m examples.acceptance
+```
+
+Inspect the printed `artifacts/acceptance-*/results/` folder:
+- `comparison.md` — human-readable baseline (`fail`) → candidate (`pass`) CI comparison.
+- `baseline.xml` / `candidate.xml` — JUnit XML reports for CI systems.
+- `workloads.json` — synthetic invoice extraction and delegation scope fixes (`fixed: 2`).
+- `transfers.json` — bounded ToolGrad-inspired transfer search & clean-state confirmation.
+- `evidence/draft.json` — reproduction receipt, 5-layer diagnosis anchor, and draft proposal.
+- `summary.json` — complete summary including `rag_synthesis`, `statistics`, `incidents`, `mcp_delegation`, `rollout_simulation`, and SHA-256 digests of every emitted file.
+
+## 3. Portable JSONL, OTLP JSON, and TypeScript parity
+
+Verify that Python OTLP projection and TypeScript JSONL emit identical evidence verdicts:
+
+```powershell
+New-Item -ItemType Directory -Force artifacts\parity | Out-Null
+uv run --offline --no-sync python -m examples.plain_python_replay --otel | Set-Content -Encoding ascii artifacts\parity\spans.json
+uv run --offline --no-sync python -m quality_engine.replay.cli import-otel artifacts\parity\spans.json --output artifacts\parity\py.jsonl
+uv run --offline --no-sync python -m quality_engine.replay.cli replay artifacts\parity\py.jsonl --output artifacts\parity\py.json
+node examples/producer.ts | Set-Content -Encoding ascii artifacts\parity\ts.jsonl
+uv run --offline --no-sync python -m quality_engine.replay.cli replay artifacts\parity\ts.jsonl --output artifacts\parity\ts.json
+uv run --offline --no-sync python -m quality_engine.replay.cli compare artifacts\parity\py.json artifacts\parity\ts.json --markdown artifacts\parity\diff.md
+```
+
+Expected: exit code `0` and `unchanged_pass` across both producers.
+
+## 4. Reproducible wheel build and clean offline install check
+
+Verify clean wheel and sdist generation, byte-identical sdist rebuild, CycloneDX server SBOM (no `orjson` or lab packages), and isolated offline installation of the generated `agentostat` CLI:
+
+```powershell
+$target = "dist/manual-" + (git rev-parse --short=12 HEAD)
+uv run --offline --no-sync --with hatchling==1.33.0 python tests/release_check.py $target --install-check
+```
+
+Expected: `Installed wheel imports and CLI exits 1, 0, 2 verified` plus a JSON manifest containing SHA-256 hashes for the `.whl`, `.tar.gz`, and `sbom.cdx.json`.
+
+## 5. Full local quality gate (lint, strict typing, unit suite, audits)
+
+```powershell
+uv run --offline --no-sync ruff format --check src examples tests docs/contracts
+uv run --offline --no-sync ruff check src examples tests docs/contracts
+uv run --offline --no-sync mypy src examples tests docs/contracts
+uv run --offline --no-sync mypy --python-version 3.14 src examples tests docs/contracts
+uv run --offline --no-sync python -m pytest -q
+uv run --offline --no-sync python tests/check_distribution.py
+uv run --offline --no-sync python tests/check_public.py
+uv audit --frozen --no-build --no-group cx-lab --no-group checks --no-group rag-lab --no-group evaluation-lab
+```
+
+Expected: zero formatting/lint/mypy errors, all offline unit tests passing, and zero vulnerabilities in the 41-package server dependency graph.
+
+## 6. Optional local Docker integration stack
+
+Start a disposable loopback stack (PostgreSQL + pgvector, Arize Phoenix, OTel Collector, LiteLLM proxy, Temporal dev server) to exercise forced RLS, blind two-reviewer voting, pre-erasure backup recovery, OTel redaction canaries, and Temporal worker crash recovery:
+
+```powershell
+docker compose -p agentostat-lab up -d
+$env:AGENTOSTAT_LOCAL_STACK = "1"
+$env:AGENTOSTAT_RESTORE_PROJECT = "agentostat-lab"
+uv run --offline --no-sync python -m pytest -q tests/integration
+Remove-Item Env:AGENTOSTAT_RESTORE_PROJECT
+Remove-Item Env:AGENTOSTAT_LOCAL_STACK
+docker compose -p agentostat-lab down -v
+```
+
+## 7. Optional cloud sandbox qualification
+
+See [cloud-sandbox.md](cloud-sandbox.md) for least-privilege AWS Bedrock, Google Vertex AI, and Azure Foundry one-shot preflight and cost-bounded verification procedures.

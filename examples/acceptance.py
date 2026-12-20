@@ -14,9 +14,34 @@ from examples.business_replay import example
 from examples.draft_review import demonstrate
 from examples.evaluate import evaluate
 from examples.optimizer_benchmark import benchmark, fixture
-from quality_engine.evaluation import Goal, Label, Transfer, calibration_report
+from quality_engine.drafts import Approval, Simulation
+from quality_engine.evaluation import (
+    Goal,
+    Label,
+    Transfer,
+    calibration_report,
+    cohens_kappa,
+    paired_family_bootstrap,
+    safety_upper_bound,
+    select_thresholds,
+)
+from quality_engine.mcp_auth import (
+    DelegatedGrant,
+    McpAuthorizationBoundary,
+    McpRequestContext,
+)
 from quality_engine.replay.cli import main as replay
-from quality_engine.synthesis import search as search_transfers
+from quality_engine.replay.engine import run_replay_suite
+from quality_engine.review import IncidentTracker, Snapshot, review
+from quality_engine.schemas.insights import FaultLayer, RCARecord
+from quality_engine.schemas.replay import ReplayEnvelope, RevisionSet
+from quality_engine.synthesis import (
+    CorpusDocument,
+    synthesize_rag_suite,
+)
+from quality_engine.synthesis import (
+    search as search_transfers,
+)
 
 
 def expect(status: int, expected: int) -> None:
@@ -137,6 +162,148 @@ def walkthrough(root: Path) -> dict[str, Any]:
     search = benchmark(root / "search", fixture())
     if search["state"] != "draft":
         raise RuntimeError("Candidate blocked")
+
+    # 1. Evidence-first four-stratum RAG synthesis and replay verification.
+    rag_revs = RevisionSet(agent="a1", policy="p1", prompt="pr1", corpus="kb1", adapter="bm25")
+    rag_docs = [
+        CorpusDocument("refund", "v2", True, "fam_conflict", "development"),
+        CorpusDocument("refund", "v1", False, "fam_conflict", "development"),
+        CorpusDocument("shipping", "v1", True, "fam_single", "calibration"),
+        CorpusDocument("billing", "v1", True, "fam_multi", "validation"),
+        CorpusDocument("tax", "v1", True, "fam_multi", "validation"),
+        CorpusDocument("legacy_sla", "v1", False, "fam_unanswerable", "test"),
+    ]
+    rag_clean, rag_manifest, _ = synthesize_rag_suite(
+        rag_docs, partition=("demo", "rag", "ci"), revisions=rag_revs
+    )
+    rag_bad, _, _ = synthesize_rag_suite(
+        rag_docs,
+        partition=("demo", "rag", "ci"),
+        revisions=rag_revs,
+        include_counterexamples=True,
+    )
+    rag_clean_report = run_replay_suite(rag_clean)
+    rag_bad_report = run_replay_suite(rag_bad)
+    if rag_clean_report.exit_code != 0 or rag_bad_report.exit_code != 1:
+        raise RuntimeError("Unexpected RAG synthesis verdicts")
+    rag_synthesis = {
+        "suite_id": rag_manifest.suite_id,
+        "manifest_digest": rag_manifest.manifest_digest,
+        "clean_passed": rag_clean_report.passed,
+        "counterexample_failed": rag_bad_report.failed,
+    }
+
+    # 2. Statistical uncertainty, Cohen's kappa, and advisory threshold selection.
+    statistics = {
+        "safety_upper_bound_zero_of_300": safety_upper_bound(0, 300, alpha=0.05),
+        "validation_kappa": cohens_kappa([[8, 2], [1, 9]]),
+        "paired_bootstrap": paired_family_bootstrap(
+            [("fam_1", 0.0, 1.0), ("fam_2", 0.0, 1.0), ("fam_3", 1.0, 1.0), ("fam_4", 0.0, 1.0)],
+            iterations=500,
+            seed=7,
+        ),
+        "threshold_selection": select_thresholds(
+            [
+                Label("f1", 0.05, False, False),
+                Label("f2", 0.10, False, False),
+                Label("f3", 0.45, False, False),
+                Label("f4", 0.55, True, True),
+                Label("f5", 0.90, True, True),
+                Label("f6", 0.95, True, True),
+            ],
+            max_false_allow=0.0,
+            max_review_rate=0.40,
+        ),
+    }
+
+    # 3. Multi-run incident tracking, 5-layer RCA verification, closure, and recurrence proof.
+    base_env = ReplayEnvelope.model_validate_json((evidence / "baseline.jsonl").read_text("utf-8"))
+    tracker = IncidentTracker()
+    inc_delta = tracker.ingest(
+        review([base_env], seed=9, floor=1.0), operation_ids={base_env.case_id: "op_1"}
+    )
+    cluster_id = inc_delta["new"][0]
+    snap = Snapshot(
+        base_env.revisions,
+        {FaultLayer.RETRIEVER_CONFIG: {"rank": "first"}},
+        frozenset(),
+        frozenset(),
+    )
+    rca = RCARecord(
+        snapshot_revision=base_env.revisions.agent,
+        kb_version=base_env.revisions.corpus,
+        fault_layer=FaultLayer.RETRIEVER_CONFIG,
+        anchor="rank:1-1",
+        mechanism="first_result_wins",
+    )
+    tracker.attach_diagnosis(cluster_id, base_env, snap, rca)
+    tracker.verify_diagnosis(cluster_id, draft.source.replay_digest)
+    tracker.resolve(
+        cluster_id,
+        fix="release2",
+        healthy=True,
+        missing_ingested=0,
+        exposure=50,
+        minimum=20,
+        regression_passed=True,
+    )
+    incidents = tracker.summary()
+
+    # 4. Authenticated MCP delegation narrowing and authorization receipt.
+    mcp_boundary = McpAuthorizationBoundary(
+        resource_uri="https://mcp.eu-west-1.example/tools",
+        region="eu_west_1",
+        allowed_origins=frozenset({"https://host.eu-west-1.example"}),
+        require_origin=True,
+    )
+    root_grant = DelegatedGrant(
+        grant_id="grant_root",
+        subject="user_demo",
+        delegate="agent_main",
+        tenant_id="demo",
+        project_id="support_eu",
+        environment="ci",
+        region="eu_west_1",
+        resource_uri="https://mcp.eu-west-1.example/tools",
+        task_id="task_1",
+        permissions=("read_order", "query_kb"),
+        expires_at=2000,
+    )
+    narrowed = mcp_boundary.narrow_grant(
+        root_grant,
+        grant_id="grant_child",
+        delegate="subagent_lookup",
+        permissions=("read_order",),
+        expires_at=1500,
+        now=1000,
+    )
+    mcp_receipt = mcp_boundary.authorize_tool_call(
+        McpRequestContext(
+            audience="https://mcp.eu-west-1.example/tools",
+            origin="https://host.eu-west-1.example",
+            tenant_id="demo",
+            project_id="support_eu",
+            environment="ci",
+            region="eu_west_1",
+            request_id="req_1",
+        ),
+        narrowed,
+        tool_name="check_order_status",
+        operation="read_order",
+        now=1200,
+    )
+
+    # 5. Staged rollout simulation (approval -> shadow -> canary -> rollback).
+    approval = Approval(digest=draft.digest, reviewer="independent_reviewer", expires=2000)
+    shadow = Simulation(draft).advance(approval, now=1200, healthy=True, exposure=50, minimum=20)
+    canary = shadow.advance(approval, now=1300, healthy=True, exposure=100, minimum=20)
+    rollback_target = canary.rollback()
+    rollout_simulation = {
+        "draft_digest": draft.digest,
+        "stages_reached": [shadow.stage, canary.stage],
+        "rollback_target": rollback_target,
+    }
+
     report = dict(
         kind="synthetic",
         draft_digest=draft.digest,
@@ -148,6 +315,11 @@ def walkthrough(root: Path) -> dict[str, Any]:
         retrieval=retrieval,
         optimizer=search,
         calibration=calibration,
+        statistics=statistics,
+        rag_synthesis=rag_synthesis,
+        incidents=incidents,
+        mcp_delegation=mcp_receipt.model_dump(mode="json"),
+        rollout_simulation=rollout_simulation,
         ledger=ledger,
         files={
             f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()

@@ -15,6 +15,12 @@ def test_acceptance(tmp_path: Path) -> None:
     assert summary["candidate_exit"] == 0 and summary["baseline_exit"] == 1
     assert summary["calibration"]["validation"]["scored"] == 2
     assert summary["ledger"]["missing_approval"] == "grant"
+    assert summary["rag_synthesis"]["clean_passed"] == 4
+    assert summary["rag_synthesis"]["counterexample_failed"] == 2
+    assert summary["statistics"]["threshold_selection"]["feasible"] is True
+    assert summary["mcp_delegation"]["grant_id"] == "grant_child"
+    assert summary["rollout_simulation"]["stages_reached"] == ["shadow", "canary"]
+    assert summary["rollout_simulation"]["rollback_target"] == "release1"
     saved = json.loads((output / "summary.json").read_text())
     for name, value in saved["files"].items():
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == value

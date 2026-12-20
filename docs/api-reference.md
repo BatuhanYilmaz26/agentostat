@@ -1,0 +1,41 @@
+# Agentostat API and CLI reference
+
+Distribution name: `agentostat` · Import package: `quality_engine` · License: [MIT](../LICENSE).
+
+## CLI (`agentostat` / `python -m quality_engine.replay.cli`)
+
+All commands run strictly offline with deterministic exit codes: `0` (pass), `1` (blocked regression or required inconclusive check), `2` (invalid input or I/O error).
+
+| Subcommand | Purpose | Key flags |
+| --- | --- | --- |
+| `validate <suite.jsonl>` | Validate a bounded `replay/v1` (or legacy `build/v1`) JSONL file and print its canonical `suite_digest`. | — |
+| `replay <suite.jsonl>` | Execute deterministic checks (`build/v1`, `tool/v1`, `knowledge/v1`, `hybrid/v1`, `invoice/v1`, `delegation/v1`) and emit `report/v1`. | `--policy`, `--json`, `--output`, `--junit` |
+| `compare <base.json> <cand.json>` | Compare two `report/v1` files from the same partition and grader (`replay-engine/0.1.3`) and emit `comparison/v1`. | `--policy`, `--manifest`, `--allow-policy-change`, `--json`, `--output`, `--junit`, `--markdown` |
+| `import-otel <spans.json>` | Project an OTLP/HTTP JSON export (up to 8 MiB) carrying `agentostat.event` span attributes into bounded JSONL. | `--output` (refuses overwrite) |
+| `review <suite.jsonl>` | Stratified Bernoulli audit queue sampling, 9-criterion consensus/dispute aggregation, and optional host-frame prevalence/pair audit. | `--seed`, `--floor` or `--frame`, `--labels`, `--pairs`, `--missing`, `--output` |
+
+## Core Python modules (`quality_engine`)
+
+| Module | Primary entry points | Scope and boundaries |
+| --- | --- | --- |
+| `quality_engine.schemas.replay` | `RunScope`, `RevisionSet`, `ReplayEvent`, `ReplayEnvelope`, `CheckResult`, `SuiteManifest`, `parse_replay_line`, `export_replay_json_schema` | Strict Pydantic v2 wire contracts; rejects extra keys, duplicate JSON keys, coercion, and non-finite numbers. |
+| `quality_engine.replay` | `load_replay_suite`, `run_replay_suite`, `compare_reports`, `import_otel`, `import_otel_with_report`, `canonical_digest` | Pure offline replay, comparison, JUnit/Markdown reporters, and OTLP `partialSuccess` import diagnostics. |
+| `quality_engine.evaluation` | `Goal`, `Transfer`, `EvidenceCase`, `freeze`, `Label`, `calibrate`, `calibration_report`, `safety_upper_bound`, `cohens_kappa`, `paired_family_bootstrap`, `select_thresholds` | Development sandbox, partition contamination checks, temperature scaling, reliability bins, exact binomial bounds, and bootstrap CIs. |
+| `quality_engine.synthesis` | `search`, `CorpusDocument`, `synthesize_rag_suite` | Bounded parallel transfer counterfactual search and evidence-first four-stratum RAG suite synthesis. |
+| `quality_engine.review` & `quality_engine.field` | `RUBRIC`, `review`, `Snapshot`, `Incident`, `IncidentTracker`, `Frame`, `Pair`, `assess` | Nine-criterion sampling, 5-layer read-only RCA validation, multi-run incident clustering/recurrence/closure, and design-based prevalence. |
+| `quality_engine.drafts` & `quality_engine.optimizer` | `HarvestLedger`, `harvest`, `Trial`, `validate_trials`, `search`, `Approval`, `Simulation`, `propose` | Deduplicated failure harvesting, split isolation, optional GEPA grouped scoring, and staged rollout simulation. |
+| `quality_engine.providers` & `quality_engine.cloud_probe` | `Bedrock`, `AzureFoundry`, `VertexAI`, `raven`, `Permit`, `probe` | Caller-owned native adapters (no mandatory gateway) with approved deployment allowlists and one-shot synthetic probes. |
+| `quality_engine.mcp_auth` | `DelegatedGrant`, `McpRequestContext`, `AuthorizationReceipt`, `McpAuthorizationBoundary` | Authenticated MCP resource-audience checks, origin allowlists, revocation, cancellation, and strict delegation narrowing. |
+| `quality_engine.decision_plane` | `DecisionClient`, `DecisionGatePolicy`, `evaluate_predicate_gate`, `evaluate_choice_gate`, `handle_gateway_failure`, `create_decision_app` | Inline System 1 routing, tool-risk, and RAG-sufficiency gates with fail-closed defaults for writes. |
+| `quality_engine.telemetry` | `build_tracer_provider`, `operation_span`, `SessionTrajectory`, `PhoenixTelemetryAdapter`, `LangfuseTelemetryAdapter`, `GitSnapshotPromptAdapter`, `LangfusePromptAdapter` | OTel GenAI instrumentation, orphan-span completeness checks, bounded trace pagination, and immutable prompt snapshots. |
+| `quality_engine.archive` | `Archive` | Partition-scoped content-addressed SQLite evidence store with `expires_at`, `purge_expired()`, and tombstones. |
+| `quality_engine.identity`, `service`, `review_server`, `rollout`, `projection`, `notifications`, `recovery`, `metrics` | `Access`, `create_replay_app`, `api`, `migrate`, `Projection`, `Notifications`, `Snapshot`, `recover`, `observe` | Private HTTP replay/review/rollout services (requires `agentostat[server]`), forced PostgreSQL RLS, change feed, leased notices, backup erasure recovery, and Prometheus `/metrics`. |
+
+## Private HTTP endpoints (`agentostat[server]`)
+
+Every `/v1/*` route requires `Authorization: Bearer <at+jwt>` (RS256, 2048+ bit key, `<=900s` lifetime, matching audience/region/capability) and `Content-Type: application/json`, and returns `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+
+- **Replay service** (`quality_engine.identity:app`): `POST /v1/replay`, `GET /livez`, `GET /readyz`, optional `GET /metrics` (separate bearer token file).
+- **Review & release ledger service** (`quality_engine.review_server:app`): `POST /v1/submit`, `POST /v1/review`, `POST /v1/read`, `POST /v1/erase`, `POST /v1/export`, `POST /v1/nominate`, `POST /v1/approve`, `POST /v1/advance`, `POST /v1/inspect`, `POST /v1/rollback`, `GET /livez`, `GET /readyz`, optional `GET /metrics`.
+
+See [server.md](server.md) for the exact request/response schemas and operator deployment rules.

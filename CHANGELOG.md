@@ -7,8 +7,18 @@ The repository is available under [MIT](LICENSE). No package index publication i
 ### Replay and evaluation
 
 - Grader replay-engine/0.1.3 adds synthetic invoice field checks and delegation scope checks to replay/v1. Recompute both sides of any comparison using the same grader. Older readers must be upgraded before sending the new event kinds.
-- The [walkthrough](examples/acceptance.py) writes local reports for synthetic failures, corrections, transfer search, calibration and retrieval. The baseline intentionally blocks. The last step produces a draft only.
+- Added exact one-sided binomial safety upper bounds (`safety_upper_bound`), Cohen's kappa (`cohens_kappa`), paired family-level bootstrap confidence intervals (`paired_family_bootstrap`), and advisory calibrated threshold selection (`select_thresholds`) in `quality_engine.evaluation`.
+- Added deterministic evidence-first four-stratum RAG suite synthesis (`CorpusDocument`, `synthesize_rag_suite`) in `quality_engine.synthesis`, and multi-run `IncidentTracker` clustering, recurrence, ingestion-gap closure guards, and 5-layer RCA diagnosis verification in `quality_engine.review`.
+- Added `import_otel_with_report()` in `quality_engine.replay.otel_importer` to surface OTLP `partialSuccess.rejectedSpans` and incomplete-run diagnostics, plus `SessionTrajectory.is_trace_complete` / `orphan_span_ids()` in `quality_engine.telemetry.otel`.
+- The [walkthrough](examples/acceptance.py) writes local reports for synthetic failures, corrections, transfer search, RAG synthesis, statistical uncertainty, incident tracking, MCP delegation, rollout simulation, calibration and retrieval. The baseline intentionally blocks. The last step produces a draft only.
 - Harvesting now requires a selected review, known matching revisions, a digest-shaped diagnosis and synthetic evidence. Use the optional partition ledger for durable duplicate detection. Replace split aliases and repeated queries before evaluation.
+
+### Native adapters, security and release engineering
+
+- Added caller-owned, zero-gateway native runtime adapters `AzureFoundry` and `VertexAI` alongside `Bedrock` and `raven()` in `quality_engine.providers` (mock HTTP contract tested; live cloud runs require operator sandbox approval via [cloud-sandbox.md](docs/cloud-sandbox.md)).
+- Added framework-independent authenticated MCP and delegation boundary enforcement (`DelegatedGrant`, `McpRequestContext`, `McpAuthorizationBoundary`) in `quality_engine.mcp_auth` enforcing audience binding, origin allowlists, revocation, cancellation, and strict scope narrowing.
+- Hardened private HTTP replay/review services (`Content-Type` case-insensitive parsing, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`), added bounded `Projection.pull_all()` drain and SQLite `busy_timeout`, and added hardened multi-stage [deploy/Dockerfile](deploy/Dockerfile) (non-root UID 10001, locked server-only wheel).
+- Added [PyPI packaging metadata](pyproject.toml), [full multi-Python Linux CI](.github/workflows/ci.yml) (3.12, 3.13, 3.14 lint, strict mypy, pytest matrix, server `uv audit`, and isolated clean wheel installs), [manual Trusted Publishing release workflow](.github/workflows/release.yml) for TestPyPI/PyPI with SBOM and artifact attestations, [manual testing guide](docs/manual-testing.md), and [API reference](docs/api-reference.md).
 
 ### Private operation
 
@@ -21,8 +31,8 @@ The repository is available under [MIT](LICENSE). No package index publication i
 
 | Surface | Evidence and limits |
 | --- | --- |
-| Python | Declared minimum 3.12. Standalone checks at the minimum. Full test suite and temporary wheel installation on Windows CPython 3.14 |
-| CI on Linux | Standard-library evidence checks, deployment contracts, distribution boundaries and syntax checks. No full installed runtime test |
-| Server extra | Signed access, PostgreSQL and metrics tested locally. Recheck the locked dependency graph before deployment |
-| Optional labs | Synthetic data only. Keep the affected CX dependencies isolated. See [security guidance](SECURITY.md) |
+| Python | Declared minimum 3.12. Full offline test suite, strict typing, and clean isolated server-wheel installations pass across Python 3.12, 3.13, and 3.14 on Linux CI and locally on Windows |
+| CI on Linux | Standard-library evidence contracts plus full multi-Python (3.12/3.13/3.14) lint, strict mypy, pytest, server-only `uv audit`, and isolated wheel/CLI verification |
+| Server extra | Signed access, PostgreSQL, metrics, and clean Linux/Windows wheel installs tested. Zero listed advisories in the 41-package server graph |
+| Optional labs | Synthetic data only. Keep the affected CX dependencies isolated (`orjson 3.13.0` still has 4 advisories with no upstream fix). See [security guidance](SECURITY.md) |
 | External adapters | Review each [integration](docs/enterprise-integrations.md) for its measured coverage before adoption |
