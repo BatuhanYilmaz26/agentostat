@@ -89,6 +89,17 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 render(*args)
 
+    def test_dockerfile_hardening(self) -> None:
+        from pathlib import Path
+
+        text = Path("deploy/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("USER 10001:10001", text)
+        self.assertIn("--extra server --no-default-groups", text)
+        self.assertIn("--require-hashes", text)
+        self.assertIn('"python", "-I", "-B"', text)
+        self.assertNotIn("cx-lab", text)
+        self.assertNotIn("orjson", text)
+
 
 if __name__ == "__main__":
     unittest.main()

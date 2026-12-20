@@ -9,6 +9,29 @@ version = "0.1.0"
 license = "MIT"
 license-files = ["LICENSE"]
 description = "Evidence replay, regression gates and scoped quality review for AI applications."
+readme = "README.md"
+authors = [{ name = "Batuhan Yilmaz" }]
+keywords = [
+    "ai-agents",
+    "evaluation",
+    "replay",
+    "regression-testing",
+    "opentelemetry",
+    "guardrails",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
 requires-python = ">=3.12"
 
 # Core installs only the HTTP sidecar, schemas and telemetry adapters.
@@ -26,6 +49,9 @@ dependencies = [
 [project.urls]
 Repository = "https://github.com/BatuhanYilmaz26/agentostat"
 Documentation = "https://github.com/BatuhanYilmaz26/agentostat/blob/main/README.md"
+Changelog = "https://github.com/BatuhanYilmaz26/agentostat/blob/main/CHANGELOG.md"
+Issues = "https://github.com/BatuhanYilmaz26/agentostat/issues"
+Security = "https://github.com/BatuhanYilmaz26/agentostat/blob/main/SECURITY.md"
 
 [project.optional-dependencies]
 server = ["asyncpg==0.32.0", "pyjwt[crypto]==2.15.1", "cryptography==51.0.1"]

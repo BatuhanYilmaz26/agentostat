@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.23"
+          enable-cache: false
+      - name: Sync locked verification environment
+        run: |
+          uv lock --check
+          uv sync --locked --python 3.14 --group checks --group evaluation-lab --group rag-lab --group cx-lab --extra server
+      - name: Format, lint, strict mypy, and contract checks
+        run: |
+          uv run --no-sync ruff format --check src examples tests docs/contracts
+          uv run --no-sync ruff check src examples tests docs/contracts
+          uv run --no-sync mypy src examples tests docs/contracts
+          uv run --no-sync mypy --python-version 3.14 src examples tests docs/contracts
+          uv run --no-sync python docs/contracts/check_examples.py
+          uv run --no-sync python docs/contracts/test_examples.py
+          uv run --no-sync python tests/check_distribution.py
+          uv run --no-sync python tests/check_public.py
+
+  test-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.23"
+          enable-cache: false
+      - name: Sync locked offline test environment
+        run: |
+          uv sync --locked --python "${{ matrix.python-version }}" --group checks --group evaluation-lab --group rag-lab --group cx-lab --extra server
+      - name: Run offline test suite
+        run: uv run --no-sync python -m pytest -q
+
+  server-package-and-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.23"
+          enable-cache: false
+      - name: Audit server dependency graph (zero vulnerabilities required)
+        run: |
+          uv audit --frozen --no-build --no-group cx-lab --no-group checks --no-group rag-lab --no-group evaluation-lab
+      - name: Build wheel and sdist and verify clean isolated installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install "${{ matrix.python-version }}"
+          uv build --wheel --sdist --out-dir dist/ci-build
+          uv export --frozen --extra server --no-default-groups --no-emit-project \
+            --output-file /tmp/server-reqs.txt
+          uv export --frozen --extra server --no-default-groups --format cyclonedx1.5 \
+            --output-file dist/ci-build/sbom.cdx.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          sbom = json.loads(Path("dist/ci-build/sbom.cdx.json").read_bytes())
+          names = {c["name"] for c in sbom["components"]}
+          forbidden = {"orjson", "fastmcp", "langgraph", "pydantic-evals", "gepa", "temporalio"}
+          assert not (names & forbidden), f"Unexpected lab package in server SBOM: {names & forbidden}"
+          assert {"asyncpg", "pyjwt", "cryptography"} <= names
+          PY
+          work="$(mktemp -d)"
+          uv venv --python "${{ matrix.python-version }}" "$work/venv"
+          uv pip install --python "$work/venv/bin/python" --require-hashes --no-deps -r /tmp/server-reqs.txt
+          uv pip install --python "$work/venv/bin/python" --no-deps dist/ci-build/agentostat-*.whl
+          (
+            cd "$work"
+            "$work/venv/bin/python" -I -c "import importlib.metadata as m, quality_engine, quality_engine.identity, quality_engine.review_server, quality_engine.mcp_auth; d=m.distribution('agentostat'); assert d.metadata['License-Expression']=='MIT'"
+            status=0
+            "$work/venv/bin/agentostat" replay "$GITHUB_WORKSPACE/docs/contracts/cases.jsonl" --output "$work/cases.json" || status=$?
+            test "$status" = 1
+            "$work/venv/bin/agentostat" replay "$GITHUB_WORKSPACE/docs/contracts/candidate.jsonl" --output "$work/candidate.json"
+            status=0
+            "$work/venv/bin/agentostat" replay "$work/missing.jsonl" --output "$work/missing.json" || status=$?
+            test "$status" = 2
+          )
