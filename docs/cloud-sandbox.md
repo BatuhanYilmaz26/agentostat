@@ -67,11 +67,14 @@ From the repository root, save one UTF-8 JSON file without BOM at `secrets/probe
   "guardrail": "example123",
   "version": 1,
   "expires": 1,
+  "budget_id": "trial-001",
   "currency": "USD",
   "max_micros": 100000,
   "reserve_micros": 100000
 }
 ```
+
+Use one budget_id, max_micros and currency for every permit sharing an approved total, including across providers. Choose a new ID only for a separately approved budget. Run from the same checkout and protect secrets/probe-budget.sqlite3 alongside the permits. The first reservation fixes the ceiling and currency. Concurrent reservations serialize in SQLite. An identical permit remains spent after renaming or JSON reformatting. The adjacent marker also blocks reuse at that path. After a denied attempt use a newly approved file and reconcile the markers and ledger before retrying.
 
 Run the offline preflight with the existing environment. It checks syntax, expiry and reservation size. It returns a digest without calling any cloud.
 
@@ -88,6 +91,6 @@ Only after approval, substitute the reviewed digest in the following command. Th
 uv run --offline --no-sync python -m quality_engine.cloud_probe secrets/probe.json --approve REVIEWED_SHA256
 ```
 
-The [probe](../src/quality_engine/cloud_probe.py) writes an exclusive adjacent reservation before authentication and sends one fixed synthetic request asking for OK. It accepts a normal stop with usage, checks the response model where available and suppresses raw responses. No automatic application retry or fallback. A reservation persists even on failure. Copies, other paths, other processes with write access or independent cloud use can bypass this local accounting. It is not a shared billing limit. Reconcile actual charges, hidden tokens, serving location, permissions and retained logs before any new approval. Treat missing usage, unexpected model identity or a timeout as unresolved.
+The [probe](../src/quality_engine/cloud_probe.py) writes an exclusive adjacent reservation before authentication and sends one fixed synthetic request asking for OK. It accepts a normal stop with usage, checks the response model where available and suppresses raw responses. No automatic application retry or fallback. A reservation persists even on failure. A different working directory, new budget ID, modifications to the ledger or independent cloud use can bypass this local accounting. Remaining micros represent unreserved funds in this checkout. An omitted thoughtsTokenCount supplies no evidence about billed reasoning. It is not a shared billing limit. Reconcile actual charges, hidden tokens, serving location, permissions and retained logs before any new approval. Treat missing usage, unexpected model identity or a timeout as unresolved.
 
 Afterward remove the temporary grants, disable the probe identity and remove test deployments and chargeable resources after preserving required audit evidence. Restore the previous gcloud configuration, end isolated Azure sessions and let AWS SSO credentials expire or revoke the sandbox session. Avoid logging out unrelated profiles. Review final billing after reporting catches up.

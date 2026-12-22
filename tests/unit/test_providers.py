@@ -95,6 +95,12 @@ def test_native_runtime() -> None:
     with pytest.raises(ValueError):
         provider.generate("test", stream=True)
     assert fake.events.closed
+    with pytest.raises(ValueError, match="Incomplete"):
+        provider.generate("test", max_tokens=1)
+    fake.events = Events([{"contentBlockDelta": {"delta": {"text": "x" * 16001}}}])
+    with pytest.raises(ValueError, match="oversized"):
+        provider.generate("test", stream=True)
+    assert fake.events.closed
     fake.deny = True
     with pytest.raises(ValueError, match="stopped"):
         provider.generate("test")
@@ -138,6 +144,8 @@ async def test_native_azure_foundry_and_vertex_ai() -> None:
         assert gen.observed_model == "gpt-4o-mini-2026-07-18"
         assert (gen.input_tokens, gen.output_tokens) == (5, 2)
 
+        with pytest.raises(ValueError, match="Incomplete"):
+            await azure.generate("hello", max_tokens=1)
         # Content filter or model-version mismatch must fail closed.
         azure_state["body"] = {
             **azure_state["body"],
@@ -184,6 +192,10 @@ async def test_native_azure_foundry_and_vertex_ai() -> None:
         )
         vgen = await vertex.generate("hello")
         assert vgen.text == "ok" and vgen.observed_model == "gemini-2.5-flash-001"
+        vertex_state["body"]["usageMetadata"]["thoughtsTokenCount"] = 4
+        assert (await vertex.generate("hello", max_tokens=5)).additional_thought_tokens == 4
+        with pytest.raises(ValueError, match="Incomplete"):
+            await vertex.generate("hello", max_tokens=4)
         vertex_state["body"] = {
             **vertex_state["body"],
             "candidates": [{"finishReason": "SAFETY", "content": {"parts": [{"text": "x"}]}}],

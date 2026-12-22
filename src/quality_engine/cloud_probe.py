@@ -6,8 +6,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -32,8 +34,9 @@ class Permit(BaseModel):
     version: int | None = Field(default=None, ge=1)
     expires: int
     currency: Annotated[str, Field(pattern="^[A-Z]{3}$")]
-    max_micros: int = Field(gt=0)
-    reserve_micros: int = Field(gt=0)
+    budget_id: Name
+    max_micros: int = Field(gt=0, lt=2**63)
+    reserve_micros: int = Field(gt=0, lt=2**63)
 
     @model_validator(mode="after")
     def check(self) -> Self:
@@ -182,6 +185,7 @@ def invoke(p: Permit) -> dict[str, Any]:
 
 
 def receipt(p: Permit, r: dict[str, Any]) -> dict[str, Any]:
+    thoughts = 0
     if p.provider == "aws":
         (content,) = r["output"]["message"]["content"]
         ok = r["stopReason"] == "end_turn" and content["text"].strip() == "OK"
@@ -195,6 +199,7 @@ def receipt(p: Permit, r: dict[str, Any]) -> dict[str, Any]:
             and item["finishReason"] == "STOP"
             and part["text"].strip() == "OK"
         )
+        thoughts = r["usageMetadata"].get("thoughtsTokenCount", 0)
         count = r["usageMetadata"]["promptTokenCount"], r["usageMetadata"]["candidatesTokenCount"]
         identity = "response_match"
     else:
@@ -206,27 +211,76 @@ def receipt(p: Permit, r: dict[str, Any]) -> dict[str, Any]:
         )
         count = r["usage"]["prompt_tokens"], r["usage"]["completion_tokens"]
         identity = "response_match"
-    if not ok or any(type(n) is not int or n < 1 for n in count) or count[1] > 16:
+    if (
+        not ok
+        or any(type(n) is not int or n < 1 for n in count)
+        or type(thoughts) is not int
+        or thoughts < 0
+        or count[1] + thoughts > 16
+    ):
         raise ValueError("Unqualified response")
     return dict(
         provider=p.provider,
         identity=identity,
         prompt_tokens=count[0],
         output_tokens=count[1],
+        additional_thought_tokens=thoughts,
         billed_cost=None,
         currency=p.currency,
         reserved_micros=p.reserve_micros,
     )
 
 
-def probe(path: Path, approve: str | None) -> dict[str, Any]:
-    raw = path.read_bytes()
+def _reserve(p: Permit, ledger: Path) -> int:
+    """Serialize permit reuse and budget checks before any credential or network access."""
+    identity = hashlib.sha256(json.dumps(p.model_dump(), sort_keys=True).encode()).hexdigest()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(ledger, timeout=5)) as db, db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS budgets (id TEXT PRIMARY KEY, "
+            "currency TEXT NOT NULL, "
+            "ceiling INTEGER NOT NULL, reserved INTEGER NOT NULL)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS approvals (digest TEXT PRIMARY KEY, "
+            "budget TEXT NOT NULL, amount INTEGER NOT NULL)"
+        )
+        db.execute(
+            "INSERT OR IGNORE INTO budgets VALUES (?,?,?,0)",
+            (p.budget_id, p.currency, p.max_micros),
+        )
+        if db.execute("SELECT 1 FROM approvals WHERE digest=?", (identity,)).fetchone():
+            raise FileExistsError("Permit already reserved")
+        currency, ceiling, reserved = db.execute(
+            "SELECT currency,ceiling,reserved FROM budgets WHERE id=?", (p.budget_id,)
+        ).fetchone()
+        total: int = reserved + p.reserve_micros
+        if currency != p.currency or ceiling != p.max_micros or total > ceiling:
+            raise ValueError("Inconsistent or exhausted budget")
+        p.current()
+        db.execute(
+            "INSERT INTO approvals VALUES (?,?,?)", (identity, p.budget_id, p.reserve_micros)
+        )
+        db.execute("UPDATE budgets SET reserved=? WHERE id=?", (total, p.budget_id))
+        return p.max_micros - total
+
+
+def probe(
+    path: Path, approve: str | None, *, ledger: Path = Path("secrets/probe-budget.sqlite3")
+) -> dict[str, Any]:
+    with path.open("rb") as source:
+        raw = source.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Oversized permit")
     p = Permit.model_validate(json.loads(raw, object_pairs_hook=reject_duplicate_keys))
     p.current()
     digest = hashlib.sha256(raw).hexdigest()
     if approve is None:
         return dict(
             preflight=digest,
+            budget_id=p.budget_id,
             provider=p.provider,
             region=p.region,
             max_micros=p.max_micros,
@@ -240,7 +294,9 @@ def probe(path: Path, approve: str | None) -> dict[str, Any]:
         f.write(digest)
         f.flush()
         os.fsync(f.fileno())
-    return receipt(p, invoke(p))
+    remaining = _reserve(p, ledger)
+    p.current()
+    return dict(receipt(p, invoke(p)), budget_id=p.budget_id, remaining_micros=remaining)
 
 
 if __name__ == "__main__":

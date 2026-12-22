@@ -22,6 +22,7 @@ def config(**extra: Any) -> dict[str, Any]:
             version=1,
             expires=int(time.time()) + 600,
             currency="USD",
+            budget_id="trial",
             max_micros=100,
             reserve_micros=90,
         ),
@@ -50,6 +51,7 @@ def test_config(tmp_path: Path, changes: dict[str, Any]) -> None:
 
 
 def test_one_shot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     calls = []
 
     def invoke(*args: str) -> str:
@@ -78,6 +80,12 @@ def test_one_shot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == ["sts", "bedrock-runtime"]
     path2 = tmp_path / "permit2"
     path2.write_bytes(path.read_bytes())
+    with pytest.raises(FileExistsError):
+        cp.probe(path2, sha)
+    assert calls == ["sts", "bedrock-runtime"]
+    path2 = tmp_path / "permit3"
+    path2.write_text(json.dumps(config(budget_id="trial2")))
+    sha = cp.probe(path2, None)["preflight"]
     monkeypatch.setattr(cp, "cli", lambda *a: '{"Account":"wrong"}')
     with pytest.raises(ValueError):
         cp.probe(path2, sha)
@@ -136,3 +144,40 @@ def test_native_http(azure: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     r["model" if azure else "modelVersion"] = "unknown"
     with pytest.raises(ValueError):
         cp.receipt(p, r)
+
+
+def test_racing_reservations_fail_closed(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    ledger = tmp_path / "ledger"
+    permits = [cp.Permit(**config(profile=f"profile{n}", reserve_micros=40)) for n in range(6)]
+
+    def reserve(p: cp.Permit) -> int:
+        try:
+            return cp._reserve(p, ledger)
+        except ValueError:
+            return -1
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        assert sorted(pool.map(reserve, permits)) == [-1, -1, -1, -1, 20, 60]
+    for changes in (dict(currency="EUR"), dict(max_micros=101), dict(reserve_micros=21)):
+        with pytest.raises(ValueError):
+            cp._reserve(cp.Permit(**config(**changes)), ledger)
+
+
+def test_failed_invoke_keeps_charge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_p: cp.Permit) -> dict[str, Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(cp, "invoke", fail)
+    ledger = tmp_path / "ledger"
+    first = tmp_path / "a"
+    first.write_text(json.dumps(config()))
+    sha = cp.probe(first, None, ledger=ledger)["preflight"]
+    assert not ledger.exists()
+    with pytest.raises(TimeoutError):
+        cp.probe(first, sha, ledger=ledger)
+    other = tmp_path / "b"
+    other.write_text(json.dumps(config(profile="other")))
+    with pytest.raises(ValueError, match="exhausted"):
+        cp.probe(other, cp.probe(other, None, ledger=ledger)["preflight"], ledger=ledger)

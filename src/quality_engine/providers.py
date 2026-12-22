@@ -125,6 +125,7 @@ class Generation:
     input_tokens: int
     output_tokens: int
     observed_model: str | None = None
+    additional_thought_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -143,9 +144,9 @@ class Bedrock:
             or not self.region
             or not re.fullmatch(r"[a-z0-9-]+[.][a-zA-Z0-9.:-]+", self.model)
             or self.model.split(".")[0] not in {"amazon", "anthropic", "cohere", "meta", "mistral"}
-            or "latest" in self.model
+            or "latest" in self.model.lower()
             or not self.guardrail
-            or not self.version.isdecimal()
+            or not re.fullmatch(r"[1-9][0-9]{0,7}", self.version)
             or not 1 <= len(text) <= 16000
         ):
             raise ValueError("Unapproved configuration or input")
@@ -163,19 +164,22 @@ class Bedrock:
             raise ValueError("Missing guardrail outcome")
         return bool(result["action"] == "GUARDRAIL_INTERVENED")
 
-    def generate(self, prompt: str, *, stream: bool = False) -> Generation:
+    def generate(self, prompt: str, *, stream: bool = False, max_tokens: int = 512) -> Generation:
         """Buffer until stop and output assessment. Never expose a partial completion."""
         self._check(prompt)
+        if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
+            raise ValueError("Invalid token budget")
         if self.assess(prompt, source="INPUT"):
             raise ValueError("Input stopped")
         args = dict(
             modelId=self.model,
             messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": 512},
+            inferenceConfig={"maxTokens": max_tokens},
         )
         if stream:
             events = self.runtime.converse_stream(**args)["stream"]
-            parts = []
+            parts: list[str] = []
+            size = 0
             stop = None
             usage = None
             try:
@@ -184,7 +188,11 @@ class Bedrock:
                         raise ValueError("Invalid stream")
                     kind, block = next(iter(event.items()))
                     if kind == "contentBlockDelta" and stop is None:
-                        parts.append(block["delta"]["text"])
+                        chunk = block["delta"]["text"]
+                        if not isinstance(chunk, str) or len(chunk) + size > 16000:
+                            raise ValueError("Invalid or oversized stream")
+                        size += len(chunk)
+                        parts.append(chunk)
                     elif kind == "messageStop" and stop is None:
                         stop = block["stopReason"]
                     elif kind == "metadata" and stop is not None and usage is None:
@@ -202,12 +210,14 @@ class Bedrock:
             text = content["text"]
         if (
             stop != "end_turn"
-            or not usage
+            or not isinstance(usage, dict)
             or not isinstance(text, str)
             or any(
                 type(usage.get(k)) is not int or usage[k] < 0
                 for k in ("inputTokens", "outputTokens")
             )
+            or not text.strip()
+            or usage["outputTokens"] > max_tokens
             or self.assess(text, source="OUTPUT")
         ):
             raise ValueError("Incomplete or blocked output")
@@ -233,8 +243,9 @@ class AzureFoundry:
             or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", self.resource)
             or not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", self.region)
             or self.region == "global"
-            or not self.deployment
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}", self.deployment)
             or "latest" in self.deployment.lower()
+            or not self.expected_model.strip()
             or "latest" in self.expected_model.lower()
             or not 1 <= len(prompt) <= 16000
         ):
@@ -244,8 +255,9 @@ class AzureFoundry:
         self._check(prompt)
         if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
             raise ValueError("Invalid token budget")
-        token = await self.token_provider()
-        if not token or len(token) > 32768 or any(c.isspace() for c in token):
+        async with asyncio.timeout(10):
+            token = await self.token_provider()
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,32768}", token):
             raise ValueError("Invalid bearer token")
         url = f"https://{self.resource}.openai.azure.com/openai/v1/chat/completions"
         payload = {
@@ -282,8 +294,9 @@ class AzureFoundry:
             observed != self.expected_model
             or finish != "stop"
             or not isinstance(text, str)
-            or not text
-            or any(type(n) is not int or n < 0 for n in (in_tok, out_tok))
+            or not text.strip()
+            or any(type(n) is not int or n < 1 for n in (in_tok, out_tok))
+            or out_tok > max_tokens
         ):
             raise ValueError("Incomplete, filtered, or mismatched Azure Foundry output")
         return Generation(self.deployment, text, in_tok, out_tok, observed_model=observed)
@@ -308,9 +321,10 @@ class VertexAI:
             or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", self.project)
             or not re.fullmatch(r"[a-z]+-[a-z]+[0-9]+", self.region)
             or self.region == "global"
-            or not self.model
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}", self.model)
             or ":" in self.model
             or "latest" in self.model.lower()
+            or not self.expected_model.strip()
             or "latest" in self.expected_model.lower()
             or not 1 <= len(prompt) <= 16000
         ):
@@ -320,8 +334,9 @@ class VertexAI:
         self._check(prompt)
         if type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
             raise ValueError("Invalid token budget")
-        token = await self.token_provider()
-        if not token or len(token) > 32768 or any(c.isspace() for c in token):
+        async with asyncio.timeout(10):
+            token = await self.token_provider()
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,32768}", token):
             raise ValueError("Invalid bearer token")
         url = (
             f"https://{self.region}-aiplatform.googleapis.com/v1/projects/{self.project}"
@@ -354,15 +369,26 @@ class VertexAI:
             finish = candidate["finishReason"]
             text = part["text"]
             usage = raw["usageMetadata"]
+            thoughts = usage.get("thoughtsTokenCount", 0) if isinstance(usage, dict) else None
             in_tok, out_tok = usage["promptTokenCount"], usage["candidatesTokenCount"]
         except (TypeError, KeyError, ValueError, RecursionError, OverflowError):
             raise ValueError("Invalid Vertex AI response") from None
         if (
             observed != self.expected_model
             or finish != "STOP"
+            or type(thoughts) is not int
+            or thoughts < 0
             or not isinstance(text, str)
-            or not text
-            or any(type(n) is not int or n < 0 for n in (in_tok, out_tok))
+            or not text.strip()
+            or any(type(n) is not int or n < 1 for n in (in_tok, out_tok))
+            or out_tok + thoughts > max_tokens
         ):
             raise ValueError("Incomplete, filtered, or mismatched Vertex AI output")
-        return Generation(self.model, text, in_tok, out_tok, observed_model=observed)
+        return Generation(
+            self.model,
+            text,
+            in_tok,
+            out_tok,
+            observed_model=observed,
+            additional_thought_tokens=thoughts,
+        )
