@@ -114,7 +114,7 @@ def demonstrate(output: Path) -> Draft:
     comparison = compare_reports(run_replay_suite([rerun]), run_replay_suite([candidate]))
     if comparison.exit_code or not draft.gate_passed:
         raise ValueError("Blocked draft")
-    for name, env in [("baseline", rerun), ("candidate", candidate)]:
+    for name, env in [("original", case), ("baseline", rerun), ("candidate", candidate)]:
         (output / (name + ".jsonl")).write_text(env.model_dump_json() + "\n", encoding="utf-8")
     (output / "draft.json").write_text(
         json.dumps(

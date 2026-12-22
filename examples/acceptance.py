@@ -12,6 +12,7 @@ from typing import Any
 
 from examples.business_replay import example
 from examples.draft_review import demonstrate
+from examples.draft_review import run as run_lookup
 from examples.evaluate import evaluate
 from examples.optimizer_benchmark import benchmark, fixture
 from quality_engine.drafts import Approval, Simulation
@@ -217,7 +218,7 @@ def walkthrough(root: Path) -> dict[str, Any]:
     }
 
     # 3. Multi-run incident tracking, 5-layer RCA verification, closure, and recurrence proof.
-    base_env = ReplayEnvelope.model_validate_json((evidence / "baseline.jsonl").read_text("utf-8"))
+    base_env = ReplayEnvelope.model_validate_json((evidence / "original.jsonl").read_text("utf-8"))
     tracker = IncidentTracker()
     inc_delta = tracker.ingest(
         review([base_env], seed=9, floor=1.0), operation_ids={base_env.case_id: "op_1"}
@@ -234,10 +235,15 @@ def walkthrough(root: Path) -> dict[str, Any]:
         kb_version=base_env.revisions.corpus,
         fault_layer=FaultLayer.RETRIEVER_CONFIG,
         anchor="rank:1-1",
-        mechanism="first_result_wins",
+        mechanism="first result wins",
     )
     tracker.attach_diagnosis(cluster_id, base_env, snap, rca)
-    tracker.verify_diagnosis(cluster_id, draft.source.replay_digest)
+    tracker.verify_diagnosis(
+        cluster_id,
+        base_env,
+        ReplayEnvelope.model_validate_json((evidence / "baseline.jsonl").read_bytes()),
+        receipt=draft.source,
+    )
     tracker.resolve(
         cluster_id,
         fix="release2",
@@ -245,8 +251,17 @@ def walkthrough(root: Path) -> dict[str, Any]:
         missing_ingested=0,
         exposure=50,
         minimum=20,
-        regression_passed=True,
+        regression_passed=run_replay_suite(
+            [ReplayEnvelope.model_validate_json((evidence / "candidate.jsonl").read_bytes())]
+        ).exit_code
+        == 0,
     )
+    recurrence = run_lookup("recurrence", "first")
+    delta = tracker.ingest(
+        review([recurrence], seed=9, floor=1.0), operation_ids={recurrence.case_id: "op_1"}
+    )
+    if delta["reopened"] != [cluster_id]:
+        raise RuntimeError("Missed recurrence")
     incidents = tracker.summary()
 
     # 4. Authenticated MCP delegation narrowing and authorization receipt.

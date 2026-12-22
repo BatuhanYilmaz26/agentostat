@@ -4,13 +4,16 @@ import random
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from quality_engine.replay import canonical_digest, run_replay_suite
 from quality_engine.schemas.insights import FaultLayer, RCARecord
 from quality_engine.schemas.replay import DigestToken, ReplayEnvelope, RevisionSet, ScopeToken
+
+if TYPE_CHECKING:
+    from quality_engine.drafts import Reproduction
 
 Criterion = Literal[
     "intent",
@@ -256,10 +259,12 @@ class Incident(BaseModel):
         if (
             self.resolved
             or not self.runs
-            or not healthy
+            or healthy is not True
+            or type(exposure) is not int
+            or type(minimum) is not int
             or minimum <= 0
             or exposure < minimum
-            or not regression_passed
+            or regression_passed is not True
             or fix in self.closures
             or fix == "unknown"
         ):
@@ -275,6 +280,7 @@ class IncidentDiagnosis(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     cluster: DigestToken
+    source_digest: DigestToken
     diagnosis_digest: DigestToken
     record: RCARecord
     reproduction_digest: DigestToken | None = None
@@ -292,6 +298,8 @@ class IncidentTracker:
         self._operations: dict[str, set[str]] = defaultdict(set)
         self._reopened: dict[str, int] = defaultdict(int)
         self._diagnoses: dict[str, IncidentDiagnosis] = {}
+        self._sources: dict[tuple[str, str], tuple[str, str]] = {}
+        self._gaps: set[str] = set()
 
     def ingest(
         self,
@@ -303,6 +311,26 @@ class IncidentTracker:
         new_clusters: list[str] = []
         recurring: list[str] = []
         reopened: list[str] = []
+        # Validate a complete batch before changing any incident.
+        pending: dict[tuple[str, str], tuple[str, str]] = {}
+        for row in audit.rows:
+            if row.outcome != "fail":
+                continue
+            operation = (operation_ids or {}).get(row.case_id, row.run_id)
+            if not isinstance(operation, str) or not operation.strip() or not row.selected:
+                raise ValueError("Invalid reviewed operation")
+            for cluster in row.clusters:
+                key = cluster, row.run_id
+                binding = row.source_digest, operation
+                if (
+                    self._sources.get(key, binding) != binding
+                    or pending.setdefault(key, binding) != binding
+                ):
+                    raise ValueError("Conflicting incident redelivery")
+        self._sources.update(pending)
+        if audit.missing:
+            self._gaps.update(cluster for cluster, _ in pending)
+            self._gaps.update(self._incidents)
         for row in audit.rows:
             if row.outcome != "fail":
                 continue
@@ -341,19 +369,60 @@ class IncidentTracker:
             raise ValueError("Unknown incident cluster")
         if record.verified:
             raise ValueError("Diagnosis must start unverified until independent reproduction")
+        source = canonical_digest(case.model_dump(mode="json"))
+        if self._sources.get((cluster, case.scope.run_id), ("", ""))[0] != source:
+            raise ValueError("Diagnosis is not bound to an observed failure")
         digest = snapshot.validate(case, record)
-        diag = IncidentDiagnosis(cluster=cluster, diagnosis_digest=digest, record=record)
+        diag = IncidentDiagnosis(
+            cluster=cluster, source_digest=source, diagnosis_digest=digest, record=record
+        )
         self._diagnoses[cluster] = diag
         return diag
 
-    def verify_diagnosis(self, cluster: str, reproduction_digest: str) -> IncidentDiagnosis:
-        """Record an independently executed reproduction digest for an existing diagnosis."""
+    def verify_diagnosis(
+        self, cluster: str, case: ReplayEnvelope, rerun: ReplayEnvelope, *, receipt: "Reproduction"
+    ) -> IncidentDiagnosis:
+        """Bind a host-authorized harvest receipt to the exact failure and fresh replay."""
+        from quality_engine.drafts import Reproduction, reproduction_digest
+
         existing = self._diagnoses.get(cluster)
         if existing is None:
             raise ValueError("No diagnosis attached to cluster")
-        updated = existing.model_copy(update={"reproduction_digest": reproduction_digest})
+        if (
+            not isinstance(receipt, Reproduction)
+            or not receipt.reviewer.strip()
+            or receipt.diagnosis_digest != existing.diagnosis_digest
+            or receipt.source_digest != existing.source_digest
+            or existing.source_digest != canonical_digest(case.model_dump(mode="json"))
+            or cluster not in review([case], seed=0, floor=1.0).rows[0].clusters
+        ):
+            raise ValueError("Unrelated reproduction evidence")
+        digest = reproduction_digest(case, rerun)
+        if digest != receipt.replay_digest:
+            raise ValueError("Failure did not reproduce")
+        updated = IncidentDiagnosis(
+            cluster=cluster,
+            source_digest=existing.source_digest,
+            diagnosis_digest=existing.diagnosis_digest,
+            record=existing.record,
+            reproduction_digest=digest,
+        )
         self._diagnoses[cluster] = updated
         return updated
+
+    def reconcile_ingestion(self, cluster: str, audit: Audit) -> None:
+        """Clear a recorded gap only on a complete replacement frame covering known failures."""
+        incident = self._incidents.get(cluster)
+        if not incident or audit.missing != 0:
+            raise ValueError("Incomplete reconciliation")
+        observed = {
+            (row.run_id, row.source_digest)
+            for row in audit.rows
+            if row.selected and row.outcome == "fail" and cluster in row.clusters
+        }
+        if observed != {(run, self._sources[cluster, run][0]) for run in incident.runs}:
+            raise ValueError("Incomplete reconciliation")
+        self._gaps.discard(cluster)
 
     def resolve(
         self,
@@ -370,8 +439,10 @@ class IncidentTracker:
         incident = self._incidents.get(cluster)
         if incident is None:
             raise ValueError("Unknown incident cluster")
-        if type(missing_ingested) is not int or missing_ingested != 0:
+        if type(missing_ingested) is not int or missing_ingested != 0 or cluster in self._gaps:
             raise ValueError("Ingestion gap prevents incident resolution")
+        if cluster in self._diagnoses and not self._diagnoses[cluster].verified:
+            raise ValueError("Reproduction evidence required for attached diagnosis")
         closed = incident.close(
             fix=fix,
             healthy=healthy,
@@ -391,6 +462,7 @@ class IncidentTracker:
                 "resolved": inc.resolved,
                 "closures": list(inc.closures),
                 "reopened_count": self._reopened[cid],
+                "ingestion_gap": cid in self._gaps,
                 "diagnosed": cid in self._diagnoses,
                 "diagnosis_verified": (
                     self._diagnoses[cid].verified if cid in self._diagnoses else False

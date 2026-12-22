@@ -98,25 +98,14 @@ def test_snapshot() -> None:
 
 
 def test_incident_tracker_lifecycle_and_diagnosis() -> None:
+    from dataclasses import replace
+
+    from examples.draft_review import run
+    from quality_engine.drafts import harvest
     from quality_engine.review import IncidentTracker
 
-    rev = RevisionSet(agent="rev1", corpus="kb1")
-    cases = load_replay_suite(Path("docs/contracts/cases.jsonl"))
-    # Select two failing cases with unique run IDs and known revisions.
-    failing = []
-    for idx, case in enumerate(cases[:2]):
-        scope = case.scope.model_copy(update={"run_id": f"run_{idx}"})
-        failing.append(
-            case.model_copy(
-                update={
-                    "scope": scope,
-                    "revisions": rev,
-                    "events": [
-                        e.model_copy(update={"scope": scope, "revisions": rev}) for e in case.events
-                    ],
-                }
-            )
-        )
+    failing = [run("run_0", "first"), run("run_1", "first")]
+    rev = failing[0].revisions
     audit1 = review([failing[0]], seed=1, floor=1.0)
     tracker = IncidentTracker()
     delta1 = tracker.ingest(audit1, operation_ids={failing[0].case_id: "op_shared"})
@@ -128,8 +117,8 @@ def test_incident_tracker_lifecycle_and_diagnosis() -> None:
         rev, {FaultLayer.PROMPT_INSTRUCTION: {"prompt": "line1"}}, frozenset(), frozenset()
     )
     rca = RCARecord(
-        snapshot_revision="rev1",
-        kb_version="kb1",
+        snapshot_revision=rev.agent,
+        kb_version=rev.corpus,
         fault_layer=FaultLayer.PROMPT_INSTRUCTION,
         anchor="prompt:1-1",
         mechanism="missing_check",
@@ -138,8 +127,59 @@ def test_incident_tracker_lifecycle_and_diagnosis() -> None:
     assert not diag.verified
     with pytest.raises(ValueError, match="unverified"):
         tracker.attach_diagnosis(cid, failing[0], snap, rca.model_copy(update={"verified": True}))
-    verified_diag = tracker.verify_diagnosis(cid, "sha256:" + "a" * 64)
+    with pytest.raises(ValueError, match="bound"):
+        tracker.attach_diagnosis(cid, failing[1], snap, rca)
+    with pytest.raises(ValueError, match="Conflicting"):
+        tracker.ingest(audit1, operation_ids={failing[0].case_id: "changed"})
+    assert tracker.summary()[cid]["unique_operations"] == 1
+    receipt = harvest(
+        failing[0],
+        audit1.rows[0],
+        failing[1],
+        family="policy",
+        held_out=frozenset(),
+        reviewer="reviewer",
+        authorized=True,
+        diagnosis_digest=diag.diagnosis_digest,
+    )
+    for wrong in [
+        replace(receipt, diagnosis_digest="sha256:" + "a" * 64),
+        replace(receipt, replay_digest="not-a-digest"),
+        replace(receipt, source_digest="sha256:" + "f" * 64),
+    ]:
+        with pytest.raises(ValueError):
+            tracker.verify_diagnosis(cid, *failing, receipt=wrong)
+    with pytest.raises(ValueError):
+        tracker.verify_diagnosis(cid, failing[0], failing[0], receipt=receipt)
+    assert not tracker.summary()[cid]["diagnosis_verified"]
+    verified_diag = tracker.verify_diagnosis(cid, *failing, receipt=receipt)
     assert verified_diag.verified
+    tracker.ingest(
+        audit1.model_copy(update={"missing": 1}), operation_ids={failing[0].case_id: "op_shared"}
+    )
+    with pytest.raises(ValueError, match="Ingestion gap"):
+        tracker.resolve(
+            cid,
+            fix="rev2",
+            healthy=True,
+            missing_ingested=0,
+            exposure=100,
+            minimum=50,
+            regression_passed=True,
+        )
+    with pytest.raises(ValueError, match="Incomplete"):
+        tracker.reconcile_ingestion(cid, review([failing[1]], seed=1, floor=1.0))
+    tracker.reconcile_ingestion(cid, audit1)
+    with pytest.raises(ValueError):
+        tracker.resolve(
+            cid,
+            fix="rev2",
+            healthy=True,
+            missing_ingested=0,
+            exposure=True,
+            minimum=1,
+            regression_passed=True,
+        )
 
     # Ingestion gap (missing_ingested > 0) must block closure even if healthy=True.
     with pytest.raises(ValueError, match="Ingestion gap"):

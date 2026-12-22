@@ -62,6 +62,28 @@ class HarvestLedger:
             return True
 
 
+def reproduction_digest(case: ReplayEnvelope, rerun: ReplayEnvelope) -> str:
+    """Require the same fully specified synthetic failure under a fresh run identity."""
+    if (
+        not case.scope.same_partition(rerun.scope)
+        or case.scope.run_id == rerun.scope.run_id
+        or case.case_id != rerun.case_id
+        or case.revisions != rerun.revisions
+        or case.payload_version != rerun.payload_version
+        or any(
+            e.content_class != "synthetic" or e.evidence_refs for e in [*case.events, *rerun.events]
+        )
+        or case.revisions.unknown_fields
+        or any(e.revisions != case.revisions for e in [*case.events, *rerun.events])
+    ):
+        raise ValueError("Ineligible reproduction")
+    before = run_replay_suite([case])
+    after = run_replay_suite([rerun])
+    if not before.failed or before.inconclusive or before.results != after.results:
+        raise ValueError("Failure did not reproduce")
+    return after.suite_digest
+
+
 def harvest(
     case: ReplayEnvelope,
     observed: Review,
@@ -86,24 +108,11 @@ def harvest(
         or observed.outcome != "fail"
         or observed.case_id != case.case_id
         or observed.source_digest != canonical_digest(case.model_dump(mode="json"))
-        or not case.scope.same_partition(rerun.scope)
-        or case.scope.run_id == rerun.scope.run_id
-        or case.case_id != rerun.case_id
-        or case.revisions != rerun.revisions
-        or case.payload_version != rerun.payload_version
-        or any(
-            e.content_class != "synthetic" or e.evidence_refs for e in [*case.events, *rerun.events]
-        )
-        or case.revisions.unknown_fields
-        or any(e.revisions != case.revisions for e in [*case.events, *rerun.events])
     ):
         raise ValueError("Ineligible reproduction")
-    before = run_replay_suite([case])
-    after = run_replay_suite([rerun])
-    if not before.failed or before.inconclusive or before.results != after.results:
-        raise ValueError("Failure did not reproduce")
+    replay_digest = reproduction_digest(case, rerun)
     receipt = Reproduction(
-        observed.source_digest, after.suite_digest, family, diagnosis_digest, reviewer
+        observed.source_digest, replay_digest, family, diagnosis_digest, reviewer
     )
     if ledger is not None:
         ledger.record(case, rerun, receipt)
