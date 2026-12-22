@@ -94,12 +94,16 @@ jobs:
           assert {"asyncpg", "pyjwt", "cryptography"} <= names
           PY
           work="$(mktemp -d)"
+          uv build --wheel dist/ci-build/agentostat-*.tar.gz --out-dir "$work/rebuilt"
+          cmp dist/ci-build/agentostat-*.whl "$work"/rebuilt/agentostat-*.whl
+          manifest="$(python3 -I tests/release_bundle.py --root "$work/bundle" --prepare dist/ci-build)"
+          python3 -I tests/release_bundle.py --root "$work/bundle" --verify "$manifest"
           uv venv --python "${{ matrix.python-version }}" "$work/venv"
           uv pip install --python "$work/venv/bin/python" --require-hashes --no-deps -r /tmp/server-reqs.txt
           uv pip install --python "$work/venv/bin/python" --no-deps dist/ci-build/agentostat-*.whl
           (
             cd "$work"
-            "$work/venv/bin/python" -I -c "import importlib.metadata as m, quality_engine, quality_engine.identity, quality_engine.review_server, quality_engine.mcp_auth; d=m.distribution('agentostat'); assert d.metadata['License-Expression']=='MIT'"
+            "$work/venv/bin/python" -I -c "import importlib.metadata as m, quality_engine, quality_engine.identity, quality_engine.review_server, quality_engine.mcp_auth, quality_engine.mcp_server; d=m.distribution('agentostat'); assert d.metadata['License-Expression']=='MIT'"
             status=0
             "$work/venv/bin/agentostat" replay "$GITHUB_WORKSPACE/docs/contracts/cases.jsonl" --output "$work/cases.json" || status=$?
             test "$status" = 1

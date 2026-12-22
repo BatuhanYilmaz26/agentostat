@@ -88,3 +88,13 @@ docker compose -p agentostat-lab down -v
 ## 7. Optional cloud sandbox qualification
 
 See [cloud-sandbox.md](cloud-sandbox.md) for least-privilege AWS Bedrock, Google Vertex AI, and Azure Foundry one-shot preflight and cost-bounded verification procedures.
+
+## Release verification and promotion
+
+In the [manual workflow](../.github/workflows/release.yml), choose **verify** and specify the tag corresponding to the package version (currently v0.1.0). This mode checks the dispatch revision, rebuilds the wheel from the source distribution, compares bytes and verifies the installed command across supported Python versions. It does not publish. The build records the source commit, version, SHA-256 values and CycloneDX dependency inventory. Only the two files in the packages directory are eligible for registry upload.
+
+For an authorized release, confirm project ownership and configure [Trusted Publishing](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/) separately for both indexes and the corresponding protected GitHub environments. Require independent reviewers, restrict deployments to the release tags and prevent tag updates or deletion. The workflow checks the [protected ref flag](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) and tag name. Review the actual rules as well.
+
+1. Dispatch **testpypi** from the protected version tag after reviewing the verified commit. Review the attestation, manifest and post-upload confirmation before continuing.
+2. Dispatch **pypi** from the same tag. The workflow checks [index metadata](https://docs.pypi.org/api/json/) and downloads both TestPyPI archives to verify exact bytes before production approval. A changed build, additional file, missing file or yanked release blocks this step.
+3. Check both downloads again in the production confirmation job. If a post-upload check fails, treat the upload as potentially public, inspect the index and follow the incident process. Never overwrite an existing version or silently bypass a failed comparison.
