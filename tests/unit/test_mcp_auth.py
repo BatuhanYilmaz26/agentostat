@@ -171,3 +171,44 @@ def test_mcp_denies_passthrough_origin_revocation_and_cancellation() -> None:
         revoked_boundary.authorize_tool_call(
             _ctx(), child, tool_name="check_order_status", operation="read_order", now=1200
         )
+
+
+def test_multilevel_revocation_and_task_binding() -> None:
+    from dataclasses import replace
+
+    boundary = McpAuthorizationBoundary(
+        _parent_grant().resource_uri, "eu_west_1", frozenset({"https://host.eu-west-1.example"})
+    )
+
+    def child(parent: DelegatedGrant, name: str) -> DelegatedGrant:
+        return boundary.narrow_grant(
+            parent,
+            grant_id=name,
+            delegate="agent",
+            permissions=("read_order",),
+            expires_at=1900,
+            now=1000,
+        )
+
+    leaf = child(child(_parent_grant(), "middle"), "leaf")
+
+    def receipt(grant: DelegatedGrant, guard: McpAuthorizationBoundary = boundary) -> str:
+        return guard.authorize_tool_call(
+            _ctx(), grant, tool_name="lookup", operation="read_order", now=1100
+        ).digest
+
+    assert receipt(leaf) != receipt(leaf.model_copy(update={"task_id": "task_2"}))
+    with pytest.raises(ValueError):
+        child(leaf, "grant_root")
+    revoked = replace(boundary, revoked_grants=frozenset({"grant_root"}))
+    with pytest.raises(PermissionError, match="revoked"):
+        receipt(leaf, revoked)
+    with pytest.raises(PermissionError, match="revoked"):
+        revoked.narrow_grant(
+            leaf,
+            grant_id="new",
+            delegate="other",
+            permissions=("read_order",),
+            expires_at=1800,
+            now=1100,
+        )

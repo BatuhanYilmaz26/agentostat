@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quality_engine.replay.loader import canonical_digest
 from quality_engine.schemas.replay import DigestToken, ScopeToken
@@ -23,6 +23,7 @@ class DelegatedGrant(_Strict):
 
     grant_id: ScopeToken
     parent_grant_id: ScopeToken | None = None
+    ancestors: tuple[ScopeToken, ...] = Field(default=(), max_length=16)
     subject: ScopeToken
     delegate: ScopeToken
     tenant_id: ScopeToken
@@ -33,6 +34,16 @@ class DelegatedGrant(_Strict):
     task_id: ScopeToken
     permissions: tuple[ScopeToken, ...] = Field(min_length=1, max_length=32)
     expires_at: int = Field(gt=0, lt=2**63)
+
+    @model_validator(mode="after")
+    def check_lineage(self) -> "DelegatedGrant":
+        if (
+            self.parent_grant_id != (self.ancestors[-1] if self.ancestors else None)
+            or len(set(self.ancestors)) != len(self.ancestors)
+            or self.grant_id in self.ancestors
+        ):
+            raise ValueError("Invalid grant lineage")
+        return self
 
     @field_validator("permissions")
     @classmethod
@@ -94,7 +105,7 @@ class McpAuthorizationBoundary:
         """Issue a strictly narrowed child grant. Never widens scope, resource, or lifetime."""
         if type(now) is not int or now < 0 or type(expires_at) is not int:
             raise ValueError("Invalid clock or expiry")
-        if parent.grant_id in self.revoked_grants:
+        if self.revoked_grants.intersection((*parent.ancestors, parent.grant_id, grant_id)):
             raise PermissionError("Parent grant is revoked")
         if parent.expires_at <= now:
             raise PermissionError("Parent grant is expired")
@@ -110,6 +121,7 @@ class McpAuthorizationBoundary:
         return DelegatedGrant(
             grant_id=grant_id,
             parent_grant_id=parent.grant_id,
+            ancestors=(*parent.ancestors, parent.grant_id),
             subject=parent.subject,
             delegate=delegate,
             tenant_id=parent.tenant_id,
@@ -146,9 +158,7 @@ class McpAuthorizationBoundary:
             raise PermissionError("Cross-region MCP invocation denied")
         if (ctx.tenant_id, ctx.project_id, ctx.environment) != grant.partition:
             raise PermissionError("Cross-partition MCP invocation denied")
-        if grant.grant_id in self.revoked_grants or (
-            grant.parent_grant_id is not None and grant.parent_grant_id in self.revoked_grants
-        ):
+        if self.revoked_grants.intersection((*grant.ancestors, grant.grant_id)):
             raise PermissionError("Grant or parent grant has been revoked")
         if grant.expires_at <= now:
             raise PermissionError("Grant has expired")
@@ -157,6 +167,11 @@ class McpAuthorizationBoundary:
         digest = canonical_digest(
             {
                 "grant_id": grant.grant_id,
+                "subject": grant.subject,
+                "task_id": grant.task_id,
+                "expires_at": grant.expires_at,
+                "ancestors": list(grant.ancestors),
+                "permissions": list(grant.permissions),
                 "parent_grant_id": grant.parent_grant_id,
                 "request_id": ctx.request_id,
                 "partition": list(grant.partition),

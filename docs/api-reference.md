@@ -27,6 +27,7 @@ Pair an export with the response from the same request. The importer cannot auth
 | `quality_engine.review` & `quality_engine.field` | `RUBRIC`, `review`, `Snapshot`, `Incident`, `IncidentTracker`, `Frame`, `Pair`, `assess` | Nine-criterion sampling, 5-layer read-only RCA validation, multi-run incident clustering/recurrence/closure, and design-based prevalence. |
 | `quality_engine.drafts` & `quality_engine.optimizer` | `HarvestLedger`, `harvest`, `Trial`, `validate_trials`, `search`, `Approval`, `Simulation`, `propose` | Deduplicated failure harvesting, split isolation, optional GEPA grouped scoring, and staged rollout simulation. |
 | `quality_engine.providers` & `quality_engine.cloud_probe` | `Bedrock`, `AzureFoundry`, `VertexAI`, `raven`, `Permit`, `probe` | Caller-owned native adapters (no mandatory gateway) with approved deployment allowlists and one-shot synthetic probes. |
+| `quality_engine.mcp_server` | `create_mcp_app`, `app` | Private read-only Streamable HTTP endpoint with signed access tokens and aggregate replay results. |
 | `quality_engine.mcp_auth` | `DelegatedGrant`, `McpRequestContext`, `AuthorizationReceipt`, `McpAuthorizationBoundary` | Authenticated MCP resource-audience checks, origin allowlists, revocation, cancellation, and strict delegation narrowing. |
 | `quality_engine.decision_plane` | `DecisionClient`, `DecisionGatePolicy`, `evaluate_predicate_gate`, `evaluate_choice_gate`, `handle_gateway_failure`, `create_decision_app` | Inline System 1 routing, tool-risk, and RAG-sufficiency gates with fail-closed defaults for writes. |
 | `quality_engine.telemetry` | `build_tracer_provider`, `operation_span`, `SessionTrajectory`, `PhoenixTelemetryAdapter`, `LangfuseTelemetryAdapter`, `GitSnapshotPromptAdapter`, `LangfusePromptAdapter` | OTel GenAI instrumentation, orphan-span completeness checks, bounded trace pagination, and immutable prompt snapshots. |
@@ -41,3 +42,17 @@ Every `/v1/*` route requires `Authorization: Bearer <at+jwt>` (RS256, 2048+ bit 
 - **Review & release ledger service** (`quality_engine.review_server:app`): `POST /v1/submit`, `POST /v1/review`, `POST /v1/read`, `POST /v1/erase`, `POST /v1/export`, `POST /v1/nominate`, `POST /v1/approve`, `POST /v1/advance`, `POST /v1/inspect`, `POST /v1/rollback`, `GET /livez`, `GET /readyz`, optional `GET /metrics`.
 
 See [server.md](server.md) for the exact request/response schemas and operator deployment rules.
+
+## MCP replay resource
+
+Run the server extra behind a private TLS ingress. Use a separate policy file with the same format as the replay HTTP service. Set its audience to the exact HTTPS resource URL ending in /mcp. Set AGENTOSTAT_MCP_RESOURCE to that URL, AGENTOSTAT_REGION to the policy region and AGENTOSTAT_POLICY_FILE to the mounted policy. AGENTOSTAT_MCP_ORIGINS is an optional space-separated list of trusted browser origins. By default requests with an Origin header are denied. Keep access logging and body capture off.
+
+```powershell
+uv run --offline --no-sync uvicorn quality_engine.mcp_server:app --factory --host 127.0.0.1 --port 8082 --no-access-log
+```
+
+Route both /mcp and /.well-known/oauth-protected-resource/mcp. Use an external authorization server to issue short-lived access tokens with agentostat.replay scope for this resource. The operator policy must also grant replay to the subject and client. Key and revocation changes take effect on reread. Restart after an intentional issuer or audience change.
+
+The single tool agentostat_replay accepts one case object under arguments.case. It rejects foreign partitions, restricted events and external references. The result contains counts, suite digest and authorization digest. A failed replay is a successful tool invocation with failed checks. Treat the two digests as sensitive correlation data. The endpoint does no tool execution, token forwarding, long-running work or mutation. Host-created delegation grants are trusted policy objects and are never accepted as request input.
+
+The Python MCP 2.3.0 test client exercises the [2026-07-28 request metadata and discovery protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) and the [2025-11-25 handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). This implementation uses JSON responses only. It has no SSE subscription, OAuth issuer or persisted MCP sessions. Validate ingress, external tokens and origin policy on the intended deployment before allowing traffic.

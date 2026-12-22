@@ -72,8 +72,14 @@ def policy(path: Path) -> Policy:
     return doc
 
 
-def verify(path: Path, token: str) -> Principal:
+def verify(
+    path: Path, token: str, *, audience: str | None = None, issuer: str | None = None
+) -> Principal:
     doc = policy(path)
+    if (audience is not None and doc.audience != audience) or (
+        issuer is not None and doc.issuer != issuer
+    ):
+        raise ValueError("Unexpected identity policy")
     header, payload, _ = token.split(".")
     for segment in (header, payload):
         json.loads(
@@ -128,8 +134,12 @@ def verify(path: Path, token: str) -> Principal:
 
 
 class Access:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self, path: Path, *, audience: str | None = None, issuer: str | None = None
+    ) -> None:
         self.path = path
+        self.audience = audience
+        self.issuer = issuer
         policy(path)
 
     async def __call__(self, request: Request) -> Principal | None:
@@ -138,7 +148,9 @@ class Access:
             kind, token = auth.split(" ")
             if kind.lower() != "bearer" or len(token) > 8192 or not token.isascii():
                 return None
-            return await asyncio.to_thread(verify, self.path, token)
+            return await asyncio.to_thread(
+                verify, self.path, token, audience=self.audience, issuer=self.issuer
+            )
         except (
             UnsupportedAlgorithm,
             jwt.PyJWTError,
