@@ -19,6 +19,9 @@ def test_acceptance(tmp_path: Path) -> None:
     assert summary["candidate_exit"] == 0 and summary["baseline_exit"] == 1
     assert summary["calibration"]["validation"]["scored"] == 2
     assert summary["ledger"]["missing_approval"] == "grant"
+    diagnostics = summary["rag_synthesis"]["cite_all_by_stratum"]
+    assert len(diagnostics) == 4 and all(row["gold_answer"] for row in diagnostics.values())
+    assert not diagnostics["unanswerable"]["retrieval"] and not diagnostics["conflict"]["answer"]
     assert summary["rag_synthesis"]["clean_passed"] == 4
     assert summary["rag_synthesis"]["counterexample_failed"] == 2
     assert summary["statistics"]["threshold_selection"]["feasible"] is True

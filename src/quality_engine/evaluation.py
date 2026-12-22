@@ -122,7 +122,9 @@ class EvidenceCase:
             return cited == self.required and cited <= set(context)
 
         return {
-            "retrieval": self.required <= set(hits) and not self.stale.intersection(hits),
+            "retrieval": (self.required <= set(hits) and not self.stale.intersection(hits))
+            if self.required
+            else not hits,
             "answer": supported(hits),
             "gold_answer": supported(sorted(self.required)),
         }
@@ -283,18 +285,38 @@ def safety_upper_bound(failures: int, n: int, *, alpha: float = 0.05) -> float |
     if failures == n:
         return 1.0
     if failures == 0:
-        return float(1.0 - alpha ** (1.0 / n))
+        return -math.expm1(math.log(alpha) / n)
 
-    def cdf(p: float) -> float:
-        total = 0.0
-        for k in range(failures + 1):
-            total += math.comb(n, k) * (p**k) * ((1.0 - p) ** (n - k))
+    def tail(k: int, p: float) -> float:
+        # Start at the most likely term of this tail. All successive ratios
+        # are <= 1, avoiding huge binomial coefficients and tiny powers.
+        log_mass = (
+            math.lgamma(n + 1)
+            - math.lgamma(k + 1)
+            - math.lgamma(n - k + 1)
+            + k * math.log(p)
+            + (n - k) * math.log1p(-p)
+        )
+        mass = math.exp(log_mass)
+        total = mass
+        while k and mass:
+            mass *= (k / (n - k + 1)) * ((1 - p) / p)
+            k -= 1
+            if mass < total * 1e-16:
+                break
+            total += mass
         return total
 
-    low, high = failures / n, 1.0
+    low, high = 0.0, 1.0
     for _ in range(80):
         mid = (low + high) / 2.0
-        if cdf(mid) > alpha:
+        if mid in (low, high):
+            break
+        if mid >= failures / n:
+            above = tail(failures, mid) > alpha
+        else:
+            above = 1 - mid == 1 or tail(n - failures - 1, 1 - mid) < 1 - alpha
+        if above:
             low = mid
         else:
             high = mid
@@ -314,11 +336,9 @@ def cohens_kappa(matrix: Sequence[Sequence[int]]) -> float | None:
     total = a + b + c + d
     if total == 0:
         return None
-    observed = (a + d) / total
-    expected = (((a + b) * (a + c)) + ((c + d) * (b + d))) / (total * total)
-    if math.isclose(1.0 - expected, 0.0, abs_tol=1e-12):
-        return None
-    return (observed - expected) / (1.0 - expected)
+    expected = (a + b) * (a + c) + (c + d) * (b + d)
+    denominator = total * total - expected
+    return ((a + d) * total - expected) / denominator if denominator else None
 
 
 def paired_family_bootstrap(
@@ -355,7 +375,7 @@ def paired_family_bootstrap(
     seen: set[str] = set()
     diffs: list[float] = []
     baseline_only = candidate_only = ties = 0
-    for family, base, cand in families:
+    for family, base, cand in sorted(families, key=lambda item: normalized_key(item[0])):
         key = normalized_key(family)
         if (
             not key
@@ -367,6 +387,8 @@ def paired_family_bootstrap(
             raise ValueError("Invalid or duplicate paired family observation")
         seen.add(key)
         delta = float(cand) - float(base)
+        if not math.isfinite(delta):
+            raise ValueError("Non-finite score difference")
         diffs.append(delta)
         if delta > 0:
             candidate_only += 1
@@ -452,9 +474,10 @@ def select_thresholds(
     total = len(adjudicated)
     prohibited_total = sum(y for _, y in adjudicated)
     permitted_total = total - prohibited_total
-    grid = [i / 20.0 for i in range(1, 20)]
+    grid = [i / 20.0 for i in range(1, 20)] if prohibited_total and permitted_total else []
     best: dict[str, object] | None = None
     best_rank: tuple[float, float, float] | None = None
+    selected_allows = selected_blocks = 0
 
     for low in grid:
         for high in grid:
@@ -474,6 +497,7 @@ def select_thresholds(
                 rank = (fa_rate, fb_rate, rev_rate)
                 if best_rank is None or rank < best_rank:
                     best_rank = rank
+                    selected_allows, selected_blocks = false_allows, false_blocks
                     best = {
                         "feasible": True,
                         "low_threshold": low,
@@ -508,9 +532,12 @@ def select_thresholds(
                     }
 
     if best is not None:
+        best["false_allow_upper_95"] = safety_upper_bound(selected_allows, prohibited_total)
+        best["false_block_upper_95"] = safety_upper_bound(selected_blocks, permitted_total)
         return best
     return {
         "feasible": False,
+        "reason": "missing_class" if not grid else "constraints",
         "low_threshold": None,
         "high_threshold": None,
         "temperature": float(temperature),

@@ -22,6 +22,7 @@ from quality_engine.evaluation import (
     Transfer,
     calibration_report,
     cohens_kappa,
+    freeze,
     paired_family_bootstrap,
     safety_upper_bound,
     select_thresholds,
@@ -174,10 +175,10 @@ def walkthrough(root: Path) -> dict[str, Any]:
         CorpusDocument("tax", "v1", True, "fam_multi", "validation"),
         CorpusDocument("legacy_sla", "v1", False, "fam_unanswerable", "test"),
     ]
-    rag_clean, rag_manifest, _ = synthesize_rag_suite(
+    rag_clean, rag_manifest, labels_rag = synthesize_rag_suite(
         rag_docs, partition=("demo", "rag", "ci"), revisions=rag_revs
     )
-    rag_bad, _, _ = synthesize_rag_suite(
+    rag_bad, _, counter_labels = synthesize_rag_suite(
         rag_docs,
         partition=("demo", "rag", "ci"),
         revisions=rag_revs,
@@ -187,7 +188,15 @@ def walkthrough(root: Path) -> dict[str, Any]:
     rag_bad_report = run_replay_suite(rag_bad)
     if rag_clean_report.exit_code != 0 or rag_bad_report.exit_code != 1:
         raise RuntimeError("Unexpected RAG synthesis verdicts")
+    if freeze(labels_rag) != freeze(counter_labels):
+        raise RuntimeError("Counterexample evidence changed")
+    diagnostics = {}
+    for label in labels_rag:
+        hits = sorted(label.required | label.stale)
+        diagnostics[label.stratum] = label.compare(hits, lambda context: context)
     rag_synthesis = {
+        "evidence_digest": freeze(labels_rag),
+        "cite_all_by_stratum": diagnostics,
         "suite_id": rag_manifest.suite_id,
         "manifest_digest": rag_manifest.manifest_digest,
         "clean_passed": rag_clean_report.passed,

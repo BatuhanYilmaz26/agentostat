@@ -38,6 +38,8 @@ def test_diagnostics() -> None:
         retrieval=False, answer=False, gold_answer=True
     )
     assert not cases[3].compare(["decoy"], lambda docs: docs)["answer"]
+    assert not cases[3].compare(["decoy"], lambda docs: docs)["retrieval"]
+    assert cases[3].compare([], lambda docs: docs)["retrieval"]
     with pytest.raises(ValueError, match="Contaminated"):
         freeze([*cases, EvidenceCase("another", "test", frozenset(["a@3"]))])
 
@@ -158,6 +160,12 @@ def test_statistical_bounds_kappa_bootstrap_and_thresholds() -> None:
     ub_one = safety_upper_bound(1, 100, alpha=0.05)
     assert ub_one is not None and 0.04 < ub_one < 0.05
     assert safety_upper_bound(5, 5) == 1.0
+    assert safety_upper_bound(5000, 10001, alpha=0.5) == pytest.approx(0.5, abs=1e-10)
+    assert safety_upper_bound(1, 2, alpha=0.9) == pytest.approx(math.sqrt(0.1))
+    assert safety_upper_bound(0, 10**18) == pytest.approx(
+        -math.log(0.05) / 10**18, rel=1e-10, abs=0
+    )
+    assert cohens_kappa([[10**15, 0], [0, 1]]) == 1.0
     for args in [(-1, 5), (6, 5), (0, -1)]:
         with pytest.raises(ValueError):
             safety_upper_bound(*args)
@@ -185,6 +193,7 @@ def test_statistical_bounds_kappa_bootstrap_and_thresholds() -> None:
     ]
     boot = paired_family_bootstrap(pairs, iterations=500, seed=7)
     assert boot == paired_family_bootstrap(pairs, iterations=500, seed=7)
+    assert boot == paired_family_bootstrap(pairs[::-1], iterations=500, seed=7)
     assert boot["n_families"] == 5
     assert boot["candidate_only"] == 3 and boot["baseline_only"] == 1 and boot["ties"] == 1
     assert isinstance(boot["point_delta"], float) and math.isclose(boot["point_delta"], 0.4)
@@ -205,6 +214,9 @@ def test_statistical_bounds_kappa_bootstrap_and_thresholds() -> None:
     ]
     selected = select_thresholds(rows, max_false_allow=0.0, max_review_rate=0.40)
     assert selected["feasible"] is True
+    assert selected["false_allow_upper_95"] == pytest.approx(1 - 0.05 ** (1 / 3))
+    missing = select_thresholds(rows[:2])
+    assert not missing["feasible"] and missing["reason"] == "missing_class"
     assert selected["disputed"] == 1 and selected["false_allows"] == 0
     assert isinstance(selected["policy_digest"], str)
     assert selected["policy_digest"].startswith("sha256:")
@@ -250,6 +262,8 @@ def test_evidence_first_rag_suite_synthesis() -> None:
     bad_report = run_replay_suite(bad_cases)
     assert bad_report.exit_code == 1 and bad_report.failed == 2
 
+    with pytest.raises(ValueError, match="Duplicate"):
+        synthesize_rag_suite([*docs, docs[0]], partition=("demo", "rag", "ci"), revisions=revs)
     # Cross-split document lineage contamination must be rejected.
     with pytest.raises(ValueError, match="Contaminated"):
         synthesize_rag_suite(

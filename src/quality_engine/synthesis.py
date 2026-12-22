@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 
-from quality_engine.evaluation import EvidenceCase, Goal, Split, Transfer, freeze
+from quality_engine.evaluation import EvidenceCase, Goal, Split, Transfer, freeze, normalized_key
 from quality_engine.replay import GRADER_VERSION, canonical_digest
 from quality_engine.schemas.replay import (
     ReplayEnvelope,
@@ -173,7 +173,20 @@ def synthesize_rag_suite(
     if not documents:
         raise ValueError("Corpus snapshot is empty")
     by_family: dict[str, list[CorpusDocument]] = {}
+    seen_docs: set[tuple[str, str]] = set()
+    families: dict[str, str] = {}
     for doc in documents:
+        identity = normalized_key(doc.doc_id), normalized_key(doc.version)
+        name = normalized_key(doc.family)
+        if (
+            type(doc.active) is not bool
+            or not all(identity)
+            or identity in seen_docs
+            or not name
+            or families.setdefault(name, doc.family) != doc.family
+        ):
+            raise ValueError("Duplicate or ambiguous corpus evidence")
+        seen_docs.add(identity)
         if not doc.doc_id or not doc.version or not doc.family or "@" in doc.doc_id:
             raise ValueError("Invalid corpus document")
         by_family.setdefault(doc.family, []).append(doc)
