@@ -154,6 +154,8 @@ async def test_job_control(
     from examples.job_control import main, tls_config
 
     name = "test-" + uuid4().hex
+    monkeypatch.setenv("AGENTOSTAT_PARTITION", "legacy/build/fixture")
+    monkeypatch.setenv("AGENTOSTAT_JOB_DIR", str(tmp_path))
     monkeypatch.setenv("TEMPORAL_ENDPOINT", "127.0.0.1:7233")
     monkeypatch.setenv("TEMPORAL_NAMESPACE", "default")
     monkeypatch.delenv("TEMPORAL_CERT_FILE", raising=False)
@@ -167,9 +169,11 @@ async def test_job_control(
     monkeypatch.setattr(sys, "argv", ["control", "stage", name, "--job", str(path)])
     await main()
     try:
-        assert json.loads(capsys.readouterr().out)["paused"]
+        staged = json.loads(capsys.readouterr().out)
+        assert staged["paused"]
         for command in ["resume", "status", "stop"]:
-            monkeypatch.setattr(sys, "argv", ["control", command, name])
+            approve = ["--approve", staged["approval_digest"]] if command == "resume" else []
+            monkeypatch.setattr(sys, "argv", ["control", command, name, *approve])
             await main()
             assert json.loads(capsys.readouterr().out)["paused"] == (command == "stop")
     finally:
@@ -249,3 +253,70 @@ async def test_in_flight_cancellation(tmp_path: Path) -> None:
 
     with closing(sqlite3.connect(tmp_path / "quality.sqlite3")) as db:
         assert not db.execute("SELECT name FROM sqlite_master WHERE name='reports'").fetchall()
+
+
+def test_operator_permit_persistence(tmp_path: Path) -> None:
+    import time
+    from dataclasses import replace
+
+    from examples.quality_jobs import SchedulePermit
+
+    partition = ("legacy", "build", "fixture")
+    permit = SchedulePermit(tmp_path, partition, "127.0.0.1:7233", "default", "queue")
+    job = Job("review", store(tmp_path), expires=int(time.time()) + 600)
+    digest = permit.stage(job, 2, 1)
+    assert permit.stage(job, 2, 1) == digest
+    with pytest.raises(ValueError):
+        permit.admit(job, "first")
+    with pytest.raises(ValueError):
+        permit.approve("wrong")
+    permit.approve(digest)
+    with pytest.raises(ValueError):
+        permit.admit(replace(job, budget=2), "first")
+    with pytest.raises(ValueError):
+        replace(permit, queue="other").admit(job, "first")
+    permit.admit(job, "first")
+    restored = replace(permit)
+    restored.admit(job, "first")
+    with pytest.raises(ValueError, match="limit"):
+        restored.admit(job, "other")
+    assert permit.status() == (digest, "active", 0, 0)
+    permit.revoke()
+    with pytest.raises(ValueError, match="active"):
+        restored.admit(job, "first")
+    with pytest.raises(ValueError):
+        restored.approve(digest)
+
+
+@pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
+async def test_worker_admission(tmp_path: Path) -> None:
+    import time
+
+    from temporalio.client import WorkflowFailureError
+
+    from examples.quality_jobs import SchedulePermit
+
+    queue = "permit-" + uuid4().hex
+    client = await Client.connect("127.0.0.1:7233")
+    grant = SchedulePermit(
+        tmp_path, ("legacy", "build", "fixture"), "127.0.0.1:7233", client.namespace, queue
+    )
+    job = Job("review", store(tmp_path), expires=int(time.time()) + 600)
+    digest = grant.stage(job, 2, 1)
+    grant.approve(digest)
+    actions = LocalActivities(tmp_path, grant.partition, permit=grant)
+    async with worker(client, queue, actions):
+
+        async def submit() -> str:
+            return await client.execute_workflow(
+                QualityWorkflow.run,
+                job,
+                id=uuid4().hex,
+                task_queue=queue,
+                execution_timeout=timedelta(seconds=30),
+            )
+
+        assert len(await submit()) == 64
+        assert grant.status() == (digest, "active", 0, 1)
+        with pytest.raises(WorkflowFailureError):
+            await submit()

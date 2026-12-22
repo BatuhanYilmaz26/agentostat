@@ -18,13 +18,17 @@ uv run --offline --no-sync python -m examples.job_control stage $name --job "$en
 uv run --offline --no-sync python -m examples.job_control worker $name
 ```
 
-In a separate shell set the same endpoint, namespace and name. Confirm the paused state before resuming. Use stop to pause future starts and request cancellation of reported active runs. Recheck status and reconcile the worker output before removing the schedule in Temporal.
+In a separate shell set the same endpoint, namespace, name, AGENTOSTAT_PARTITION and AGENTOSTAT_JOB_DIR. Review the exact job, schedule interval, maximum runs, expiry and target from staging. Supply its approval_digest on resume. Confirm the paused state before resuming. Use stop to pause future starts and request cancellation of reported active runs. Recheck status and reconcile the worker output before removing the schedule in Temporal.
 
 ```powershell
 uv run --offline --no-sync python -m examples.job_control status $name
-uv run --offline --no-sync python -m examples.job_control resume $name
+uv run --offline --no-sync python -m examples.job_control resume $name --approve REVIEWED_DIGEST
 uv run --offline --no-sync python -m examples.job_control stop $name
 ```
+
+The controller and worker must share the same private directory. Staging binds the approval digest to the job, partition, endpoint, namespace, queue, interval and run limit. Status reports the controller state, remaining worker admissions and number of committed results separately from Temporal schedule counters. A new workflow execution consumes an admission before reading inputs. An activity retry under the same workflow run ID reuses the admission. A failed or cancelled run keeps its slot. Report digests commit with the corresponding execution identity.
+
+Stop revokes local admission before contacting Temporal. A failed resume also attempts revocation. Check both systems after any interruption. A stopped schedule cannot be reapproved. Stage a fresh name for a new approval. Protect the directory from modification and restrict schedule editing, direct workflow starts and manual triggers. The controller trusts its local operator. The digest does not authenticate a person or independently enforce the server's trigger times.
 
 The [worker](../examples/quality_jobs.py) accepts review, synthesis (one case and budget ≥6) and candidate (second digest in candidate, budget covers both suites). The worker checks expiry in Unix seconds at entry, after obtaining the write lock and immediately before commit. Activity heartbeats deliver cancellation to the worker. Cancellation observed by either write check rolls back the transaction. A late cancellation or timeout can still race with commit. Check the stored digest before retrying. Identical outputs deduplicate by digest. A [skip policy](https://python.temporal.io/temporalio.client.SchedulePolicy.html) limits overlaps and pauses on failure. Manual triggers and backfills require separate administrative controls. An expiry bounds a scheduled job and carries no business authority.
 
