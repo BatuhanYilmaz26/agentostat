@@ -170,6 +170,10 @@ def health(server: FastAPI, access: Access, region: str, *, database: bool = Fal
 
     def valid() -> bool:
         doc = policy(access.path)
+        if (access.audience is not None and doc.audience != access.audience) or (
+            access.issuer is not None and doc.issuer != access.issuer
+        ):
+            return False
         for pem in doc.public_keys.values():
             key = load_pem_public_key(pem.encode())
             if not isinstance(key, RSAPublicKey) or key.key_size < 2048:

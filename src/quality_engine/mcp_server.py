@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from quality_engine.identity import Access, policy
+from quality_engine.identity import Access, health, policy
 from quality_engine.mcp_auth import DelegatedGrant, McpAuthorizationBoundary, McpRequestContext
 from quality_engine.replay.engine import run_replay_suite
 from quality_engine.schemas.replay import MAX_LINE_BYTES, parse_replay_line, reject_duplicate_keys
@@ -309,6 +309,13 @@ def create_mcp_app(
                         and "result" in answer
                     ):
                         answer["result"].update({"cacheScope": "private", "ttlMs": 0})
+                    if method == "tools/call" and "result" in answer:
+                        totals = answer["result"]["structuredContent"]
+                        request.state.check_counts = {
+                            "pass": totals["passed"],
+                            "fail": totals["failed"],
+                            "inconclusive": totals["inconclusive"],
+                        }
                     if modern and "result" in answer:
                         answer["result"].update(
                             {"resultType": "complete", "_meta": {PREFIX + "serverInfo": INFO}}
@@ -323,6 +330,7 @@ def create_mcp_app(
             except TimeoutError:
                 return Response(status_code=408, headers=HEADERS)
 
+    health(server, auth, region)
     return server
 
 

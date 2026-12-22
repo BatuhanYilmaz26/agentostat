@@ -51,9 +51,17 @@ async def test_postgres_bootstrap_and_versioned_search() -> None:
 
 
 async def test_redacted_collector_round_trip() -> None:
-    async with httpx.AsyncClient() as client:
-        response = await client.get("http://127.0.0.1:4000/health/liveliness")
-        response.raise_for_status()
+    async with httpx.AsyncClient(trust_env=False, timeout=2) as client, asyncio.timeout(90):
+        while True:
+            try:
+                response = await client.get("http://127.0.0.1:4000/health/liveliness")
+            except httpx.TransportError:
+                await asyncio.sleep(1)
+                continue
+            if response.status_code not in (502, 503, 504):
+                response.raise_for_status()
+                break
+            await asyncio.sleep(1)
     cfg = Settings(otel_exporter_otlp_endpoint="http://127.0.0.1:4318")
     conversation = str(uuid4())
     provider = build_tracer_provider(settings=cfg)

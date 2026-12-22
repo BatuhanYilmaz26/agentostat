@@ -8,7 +8,7 @@ The [renderer](../examples/deployment.py) emits a Kubernetes List as JSON. It ne
 - Use a reviewed, signed Linux image by immutable registry digest containing Python on PATH, the verified wheel and its locked server dependencies in the system environment. No lab stack or credentials. Verify the image SBOM, signatures, source revision and CLI imports. Enforce image admission separately. A digest alone establishes no trust.
 - For each service supply a read-only Secret named agentostat-replay-policy or agentostat-review-policy with key policy.json following the [identity contract](server.md). Mount the directory to allow refresh. For review also supply agentostat-review-database with key url containing the runtime DSN with verified TLS, never migration rights. Run the initial schema migration separately before deploying review.
 - Provide private gateway pods labelled app.kubernetes.io/name=private-gateway in namespace agentostat-ingress. Restrict label and namespace changes to administrators. Enforce authentication, limits, TLS at ingress and encrypted transport to pods. No public Service or ingress is created. No service-account token is mounted.
-- Replay requires zero egress. Review permits PostgreSQL on one RFC1918 IPv4 address and cluster DNS. Validate that the approved DNS name resolves to the intended private IP. Plan IP rotation with the DB operator. Gateway authorization, DNS, registry, secrets and certificates are external prerequisites.
+- Replay and MCP require zero egress. Review permits PostgreSQL on one RFC1918 IPv4 address and cluster DNS. Validate that the approved DNS name resolves to the intended private IP. Plan IP rotation with the DB operator. Gateway authorization, DNS, registry, secrets and certificates are external prerequisites.
 
 ## Render and validate
 
@@ -27,6 +27,16 @@ kubectl apply --dry-run=server -f artifacts/review.json
 
 [Readiness](https://kubernetes.io/docs/concepts/workloads/pods/probes/) checks for a usable regional grant, public keys and unexpired policy. Review additionally checks all three row policies on a pooled connection. Liveness stays independent of database and issuer outages. Exclude both health paths from public routing. Set alerts for denied requests, 429/503 rates, saturation, policy lifetime, replication lag and export backlog.
 
+## Private MCP resource
+
+Use a distinct agentostat-mcp-policy Secret and separate audience. Supply the reviewed HTTPS endpoint in MCP_RESOURCE, with path /mcp and no query. This rendering assumes the default HTTPS port and a non-browser client. Route the endpoint and public resource metadata through the approved private gateway as described in the [MCP guide](api-reference.md#mcp-replay-resource). Keep health and metrics private. Use agentostat-mcp-metrics for the optional scraper token. Changing issuer or audience makes the running pods unready until their original policy is restored or a matching deployment starts.
+
+```powershell
+python -I examples/deployment.py mcp $region $env:REVIEWED_IMAGE --mcp-resource $env:MCP_RESOURCE | Set-Content -Encoding ascii artifacts/mcp.json
+```
+
+Check the output for the expected audience, no database credential and zero egress. Before deploying, exercise discovery, a scoped replay, a rejected origin and revocation through the target gateway.
+
 ## Rollout and reversal
 
 After dry-run acceptance and change approval, deploy one service at a time through the release controller. Watch [Deployment rollout](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) and pod events. Require two ready replicas and intentional denials for bad region, wrong subject, expired tokens and cross-tenant access. Exercise a synthetic replay, duplicate review, erasure and export reconciliation. Verify denied egress and logs without request bodies. Burst-test the gateway quota across replicas. CPU autoscaling is bounded to two through four replicas, with one additional rollout pod possible. Reserve at least 20 database connections for the default four-slot review pool during rollout, plus separate operational headroom.
@@ -41,7 +51,7 @@ Outside Kubernetes, set AGENTOSTAT_METRICS_TOKEN_FILE to a read-only secret file
 
 Configure [Prometheus text scraping](https://prometheus.io/docs/instrumenting/exposition_formats/) with authorization type Bearer and credentials_file, a separate per-pod target for each process, and job names agentostat-replay and agentostat-review. Keep one server process per container. Set region and deployment labels at discovery. Do not include an identity, query, URL or payload in labels. Import the [Grafana dashboard](../configs/agentostat-dashboard.json) using the [dashboard importer](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/). Choose your Prometheus data source. No external dashboard service is required for application operation.
 
-The request histogram measures ASGI time including streamed request reads for /v1/ paths. It excludes health and scrape traffic and cannot observe work rejected by the ingress or Uvicorn before ASGI. Track those layers separately. Counters reset on process restart. A successful HTTP exchange can contain a failed replay check. Follow both panels.
+The request histogram measures ASGI time including streamed request reads for /v1/ paths and /mcp. It excludes health and scrape traffic and cannot observe work rejected by the ingress or Uvicorn before ASGI. Track those layers separately. Counters reset on process restart. A successful HTTP exchange can contain a failed replay check. Follow both panels.
 
 | Signal | Operator response |
 | --- | --- |

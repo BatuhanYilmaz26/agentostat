@@ -73,7 +73,9 @@ class Capture:
         self.totals = totals
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/v1/"):
+        if scope["type"] != "http" or (
+            not scope["path"].startswith("/v1/") and scope["path"] != "/mcp"
+        ):
             await self.app(scope, receive, send)
             return
         started = time.perf_counter()

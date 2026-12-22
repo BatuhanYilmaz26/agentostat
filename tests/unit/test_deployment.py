@@ -13,9 +13,12 @@ def render(
     image: str = "registry.example/org/service@sha256:" + "a" * 64,
     *,
     metrics: bool = False,
+    audience: str = "https://tools.example/mcp",
     region: str = "region-a",
 ) -> dict[str, Any]:
     command = [sys.executable, "-I", "examples/deployment.py", mode, region, image]
+    if mode == "mcp":
+        command.extend(["--mcp-resource", audience])
     if metrics:
         command.append("--metrics")
     if db:
@@ -26,7 +29,7 @@ def render(
 
 class DeploymentTest(unittest.TestCase):
     def test_isolation(self) -> None:
-        for mode, ip in (("review", "10.1.1.3"), ("replay", "")):
+        for mode, ip in (("review", "10.1.1.3"), ("replay", ""), ("mcp", "")):
             with self.subTest(mode=mode):
                 spec = render(mode, ip)
                 deploy = spec["Deployment"]
@@ -41,6 +44,12 @@ class DeploymentTest(unittest.TestCase):
                 (container,) = pod["containers"]
                 self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
                 self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/readyz")
+                if mode == "mcp":
+                    self.assertIn("quality_engine.mcp_server:app", container["command"])
+                    self.assertIn(
+                        dict(name="AGENTOSTAT_MCP_RESOURCE", value="https://tools.example/mcp"),
+                        container["env"],
+                    )
                 policy = spec["NetworkPolicy"]
                 self.assertEqual(policy["podSelector"], deploy["selector"])
                 egress = policy["egress"]
@@ -52,7 +61,7 @@ class DeploymentTest(unittest.TestCase):
                     self.assertNotIn("DATABASE_URL", str(pod))
 
     def test_metrics_does_not_widen_ingress(self) -> None:
-        for mode, ip in (("review", "10.1.1.3"), ("replay", "")):
+        for mode, ip in (("review", "10.1.1.3"), ("replay", ""), ("mcp", "")):
             plain = render(mode, ip)
             spec = render(mode, ip, metrics=True)
             self.assertEqual(plain["NetworkPolicy"], spec["NetworkPolicy"])
@@ -80,7 +89,16 @@ class DeploymentTest(unittest.TestCase):
     def test_bad_targets(self) -> None:
         with self.assertRaises(subprocess.CalledProcessError):
             render("replay", region="invalid-")
+        for unsafe in (
+            "http://example.org/mcp",
+            "https://a@b.example/mcp",
+            "https://tools.example/mcp#fragment",
+            "",
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                render("mcp", audience=unsafe)
         for args in (
+            ("mcp", "10.0.0.3"),
             ("replay", "", "unversioned"),
             ("review", ""),
             ("review", "8.8.8.8"),

@@ -126,3 +126,34 @@ async def test_mcp_transport_guards(tmp_path: Path) -> None:
         issuer.save()
         client.headers["authorization"] = issuer.sign()
         assert (await client.post(RESOURCE, json=body)).status_code == 401
+
+
+async def test_mcp_operations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    issuer = provision(tmp_path)
+    credential = tmp_path / "metrics"
+    credential.write_text("b" * 40)
+    monkeypatch.setenv("AGENTOSTAT_METRICS_TOKEN_FILE", str(credential))
+    app = create_mcp_app(issuer.path, resource=RESOURCE, region="local")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=RESOURCE) as http:
+        assert (await http.get("https://tools.example/readyz")).status_code == 204
+        headers = {
+            "accept": "application/json, text/event-stream",
+            "mcp-protocol-version": VERSION,
+            "authorization": issuer.sign(aud=RESOURCE),
+        }
+        body = dict(
+            jsonrpc="2.0",
+            id=2,
+            method="tools/call",
+            params=dict(name="agentostat_replay", arguments={"case": example()}),
+        )
+        assert (await http.post(RESOURCE, json=body, headers=headers)).status_code == 200
+        assert (await http.get("https://tools.example/metrics", headers=headers)).status_code == 401
+        metrics = await http.get(
+            "https://tools.example/metrics", headers={"authorization": "Bearer " + "b" * 40}
+        )
+        assert 'agentostat_replay_checks_total{verdict="pass"} 1' in metrics.text
+        assert "operator" not in metrics.text and "reserve" not in metrics.text
+        issuer.save()
+        assert (await http.get("https://tools.example/readyz")).status_code == 503
+        assert (await http.get("https://tools.example/livez")).status_code == 204

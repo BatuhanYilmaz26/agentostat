@@ -8,9 +8,15 @@ from typing import Any
 
 
 def render(
-    mode: str, region: str, image: str, db_ip: str | None = None, *, metrics: bool = False
+    mode: str,
+    region: str,
+    image: str,
+    db_ip: str | None = None,
+    *,
+    metrics: bool = False,
+    mcp_resource: str | None = None,
 ) -> dict[str, Any]:
-    if mode not in ("review", "replay") or not re.fullmatch(
+    if mode not in ("review", "replay", "mcp") or not re.fullmatch(
         "[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?", region
     ):
         raise ValueError("Invalid service or region")
@@ -37,6 +43,16 @@ def render(
     ]
     egress: list[dict[str, Any]] = []
     module = "identity"
+    if mode == "mcp":
+        if not mcp_resource or not re.fullmatch(
+            r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/mcp",
+            mcp_resource,
+        ):
+            raise ValueError("Supply the canonical HTTPS MCP endpoint")
+        module = "mcp_server"
+        env.append(dict(name="AGENTOSTAT_MCP_RESOURCE", value=mcp_resource))
+    elif mcp_resource is not None:
+        raise ValueError("Only MCP accepts an MCP resource")
     if db_ip:
         ip = ipaddress.IPv4Address(db_ip)
         if not any(
@@ -193,9 +209,10 @@ def render(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["replay", "review"])
+    parser.add_argument("mode", choices=["replay", "review", "mcp"])
     parser.add_argument("region")
     parser.add_argument("image")
     parser.add_argument("--db-ip")
+    parser.add_argument("--mcp-resource")
     parser.add_argument("--metrics", action="store_true", help="Mount the separate scraper token")
     print(json.dumps(render(**vars(parser.parse_args())), indent=2))
