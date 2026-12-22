@@ -320,3 +320,21 @@ def test_session_trajectory_completeness_and_orphan_detection() -> None:
 
     no_root = SessionTrajectory(conversation_id="c1", spans=[child])
     assert no_root.is_trace_complete is False and no_root.orphan_span_ids() == ["s2"]
+
+    foreign = child.model_copy(update={"trace_id": "t2"})
+    assert SessionTrajectory(conversation_id="c", spans=[root, foreign]).orphan_span_ids() == ["s2"]
+    for broken in [
+        [root, root],
+        [root, foreign],
+        [root, child.model_copy(update={"parent_span_id": None})],
+        [
+            root,
+            child.model_copy(update={"parent_span_id": "s3"}),
+            orphan.model_copy(update={"parent_span_id": "s2"}),
+        ],
+    ]:
+        assert not SessionTrajectory(conversation_id="c", spans=broken).is_trace_complete
+    assert SessionTrajectory(
+        conversation_id="c",
+        spans=[root, child, foreign, root.model_copy(update={"trace_id": "t2"})],
+    ).is_trace_complete

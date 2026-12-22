@@ -13,7 +13,7 @@ from quality_engine.replay.compare import (
 )
 from quality_engine.replay.engine import EXIT_INVALID, EXIT_PASS, ReplayReport, run_replay_suite
 from quality_engine.replay.loader import ReplaySuiteError, load_replay_suite
-from quality_engine.replay.otel_importer import import_otel
+from quality_engine.replay.otel_importer import import_otel_with_report
 from quality_engine.replay.reporters import (
     render_comparison_json,
     render_comparison_junit,
@@ -43,6 +43,7 @@ def _build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--output", type=Path)
     otel = sub.add_parser("import-otel", help="Project approved OTLP JSON spans to JSONL.")
     otel.add_argument("export", type=Path)
+    otel.add_argument("--response", type=Path, help="Paired OTLP/HTTP JSON collector response.")
     otel.add_argument("--output", type=Path, required=True)
     val = sub.add_parser("validate", help="Validate one bounded JSONL replay suite.")
     val.add_argument("suite", type=Path, help="Path to a JSONL replay suite.")
@@ -165,10 +166,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(body, end="")
             return EXIT_PASS
         if args.command == "import-otel":
-            data = import_otel(args.export)
+            projection = import_otel_with_report(args.export, response=args.response)
+            print(
+                json.dumps(
+                    {
+                        "cases": projection.cases,
+                        "incomplete_cases": projection.incomplete_cases,
+                        "total_spans": projection.total_spans,
+                        "projected_spans": projection.projected_spans,
+                        "skipped_spans": projection.skipped_spans,
+                        "rejected_spans": projection.rejected_spans,
+                        "warning": projection.warning,
+                        "response_present": projection.response_present,
+                    },
+                    sort_keys=True,
+                )
+            )
+            if projection.partial_success:
+                print("Collector rejected spans. Import withheld.", file=sys.stderr)
+                return EXIT_INVALID
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with args.output.open("x", encoding="utf-8", newline="\n") as dest:
-                dest.write(data)
+                dest.write(projection.jsonl)
             return EXIT_PASS
         if args.command == "validate":
             envelopes = load_replay_suite(args.suite)

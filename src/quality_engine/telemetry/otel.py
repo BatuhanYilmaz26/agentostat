@@ -66,21 +66,37 @@ class SessionTrajectory(BaseModel):
 
     def orphan_span_ids(self) -> list[str]:
         """Return span IDs referencing a missing parent span within this trajectory."""
-        known = {s.span_id for s in self.spans}
+        known = {(s.trace_id, s.span_id) for s in self.spans}
         return [
             s.span_id
             for s in self.spans
-            if s.parent_span_id is not None and s.parent_span_id not in known
+            if s.parent_span_id is not None and (s.trace_id, s.parent_span_id) not in known
         ]
 
     @property
     def is_trace_complete(self) -> bool:
-        """True when spans exist, at least one root is present, and no parent links are broken."""
-        return (
-            bool(self.spans)
-            and any(s.parent_span_id is None for s in self.spans)
-            and not (self.orphan_span_ids())
-        )
+        """Check each trace is a single rooted tree, even when a session spans traces."""
+        parents = {(s.trace_id, s.span_id): s.parent_span_id for s in self.spans}
+        if not parents or len(parents) != len(self.spans):
+            return False
+        roots: set[str] = set()
+        visited: set[tuple[str, str]] = set()
+        for trace, span in parents:
+            path: set[tuple[str, str]] = set()
+            node = trace, span
+            while node not in visited:
+                if node in path or node not in parents:
+                    return False
+                path.add(node)
+                parent = parents[node]
+                if parent is None:
+                    if trace in roots:
+                        return False
+                    roots.add(trace)
+                    break
+                node = trace, parent
+            visited.update(path)
+        return True
 
 
 def build_tracer_provider(

@@ -133,42 +133,55 @@ class OtlpImportReport:
     rejected_spans: int
     cases: int
     incomplete_cases: int
+    warning: bool = False
+    response_present: bool = False
 
     @property
     def partial_success(self) -> bool:
         return self.rejected_spans > 0
 
 
-def _rejected_spans(root: dict[str, Any]) -> int:
-    partial = root.get("partialSuccess")
-    if partial is None:
-        return 0
-    if not isinstance(partial, dict):
+def _read_object(path: Path, limit: int) -> dict[str, Any]:
+    with path.open("rb") as source:
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("OTLP input exceeds limit")
+    root = json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
+    if not isinstance(root, dict):
+        raise ValueError("Expected OTLP object")
+    return root
+
+
+def _receipt(root: dict[str, Any]) -> tuple[int, bool]:
+    partial = root.get("partialSuccess", {})
+    if not isinstance(partial, dict) or partial.keys() - {"rejectedSpans", "errorMessage"}:
         raise ValueError("Invalid OTLP partialSuccess object")
     raw = partial.get("rejectedSpans", 0)
-    if isinstance(raw, str) and raw.isdecimal():
-        return int(raw)
-    if type(raw) is int and raw >= 0:
-        return raw
-    raise ValueError("Invalid OTLP rejectedSpans count")
+    if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,19}", raw):
+        raw = int(raw)
+    if type(raw) is not int or not 0 <= raw < 2**63:
+        raise ValueError("Invalid OTLP rejectedSpans count")
+    message = partial.get("errorMessage", "")
+    if not isinstance(message, str):
+        raise ValueError("Invalid OTLP message")
+    return raw, bool(message)
 
 
-def import_otel_with_report(path: Path) -> OtlpImportReport:
-    """Project OTLP/HTTP JSON into replayable JSONL and report partial-success / span gaps."""
-    with path.open("rb") as source:
-        raw = source.read(MAX_EXPORT_BYTES + 1)
-    if len(raw) > MAX_EXPORT_BYTES:
-        raise ValueError("OTLP export exceeds limit")
+def import_otel_with_report(path: Path, *, response: Path | None = None) -> OtlpImportReport:
+    """Inspect an export with its optional OTLP/HTTP JSON response, without echoing errors."""
     groups: dict[str, list[Projection]] = {}
     by_span: dict[tuple[str | None, str | None], Projection] = {}
     runs: dict[str, str] = {}
     total_spans = 0
     skipped_spans = 0
     try:
-        root = json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
-        if not isinstance(root, dict):
-            raise ValueError("Expected OTLP object")
-        rejected = _rejected_spans(root)
+        root = _read_object(path, MAX_EXPORT_BYTES)
+        receipt = root
+        if response is not None:
+            receipt = _read_object(response, 65536)
+            if "partialSuccess" in root or receipt.keys() - {"partialSuccess"}:
+                raise ValueError("Ambiguous or invalid OTLP response")
+        rejected, warning = _receipt(receipt)
         for span in _spans(root):
             total_spans += 1
             item = _project(span)
@@ -222,11 +235,16 @@ def import_otel_with_report(path: Path) -> OtlpImportReport:
         projected_spans=len(by_span),
         skipped_spans=skipped_spans,
         rejected_spans=rejected,
+        warning=warning,
+        response_present=response is not None or "partialSuccess" in root,
         cases=len(envelopes),
         incomplete_cases=sum(not env.complete for env in envelopes),
     )
 
 
-def import_otel(path: Path) -> str:
-    """Return replayable JSONL only after validating the entire export."""
-    return import_otel_with_report(path).jsonl
+def import_otel(path: Path, *, response: Path | None = None) -> str:
+    """Return JSONL only for exports with no reported span loss."""
+    report = import_otel_with_report(path, response=response)
+    if report.partial_success:
+        raise ValueError("Collector rejected spans")
+    return report.jsonl

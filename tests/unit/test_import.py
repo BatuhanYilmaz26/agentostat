@@ -83,3 +83,39 @@ def test_otlp_partial_success_and_completeness_report(tmp_path: Path) -> None:
     bad.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="rejectedSpans"):
         import_otel_with_report(bad)
+
+
+@pytest.mark.parametrize("count", ["1", 0, "0", True, "-1", 2**63, 1.5])
+def test_collector_response_gate(
+    tmp_path: Path, count: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from quality_engine.replay import import_otel
+
+    src, receipt, out = (tmp_path / name for name in ("spans", "receipt", "suite"))
+    src.write_text(otlp(spans(example())))
+    receipt.write_text(
+        json.dumps({"partialSuccess": {"rejectedSpans": count, "errorMessage": "canary"}})
+    )
+    code = main(["import-otel", str(src), "--response", str(receipt), "--output", str(out)])
+    captured = capsys.readouterr()
+    assert "canary" not in captured.out + captured.err
+    if count in (0, "0"):
+        assert code == 0 and json.loads(captured.out)["warning"]
+        assert out.read_text() == import_otel(src, response=receipt)
+    else:
+        assert code == 2 and not out.exists()
+        with pytest.raises(ValueError):
+            import_otel(src, response=receipt)
+        if count == "1":
+            assert json.loads(captured.out)["rejected_spans"] == 1
+    receipt.write_text("{}")
+    assert import_otel(src, response=receipt) == import_otel(src)
+    src.write_text(
+        json.dumps(dict(json.loads(src.read_text()), partialSuccess={"rejectedSpans": 1}))
+    )
+    with pytest.raises(ValueError, match="Ambiguous"):
+        import_otel(src, response=receipt)
+    with pytest.raises(ValueError, match="rejected"):
+        import_otel(src)

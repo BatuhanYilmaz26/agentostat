@@ -30,6 +30,11 @@ from quality_engine.replay.loader import (
     canonical_digest,
     load_replay_suite,
 )
+from quality_engine.replay.otel_importer import (
+    OtlpImportReport,
+    import_otel,
+    import_otel_with_report,
+)
 from quality_engine.replay.reporters import (
     render_comparison_json,
     render_comparison_junit,
@@ -50,6 +55,7 @@ __all__ = [
     "REPORT_SCHEMA_V1",
     "CaseDelta",
     "ComparisonReport",
+    "OtlpImportReport",
     "ReplayReport",
     "ReplaySuiteError",
     "canonical_digest",
@@ -58,6 +64,8 @@ __all__ = [
     "evaluate_envelope",
     "evaluate_knowledge_claim",
     "evaluate_tool_receipt",
+    "import_otel",
+    "import_otel_with_report",
     "load_replay_report",
     "load_replay_suite",
     "render_comparison_json",

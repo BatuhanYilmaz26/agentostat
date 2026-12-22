@@ -11,8 +11,10 @@ All commands run strictly offline with deterministic exit codes: `0` (pass), `1`
 | `validate <suite.jsonl>` | Validate a bounded `replay/v1` (or legacy `build/v1`) JSONL file and print its canonical `suite_digest`. | — |
 | `replay <suite.jsonl>` | Execute deterministic checks (`build/v1`, `tool/v1`, `knowledge/v1`, `hybrid/v1`, `invoice/v1`, `delegation/v1`) and emit `report/v1`. | `--policy`, `--json`, `--output`, `--junit` |
 | `compare <base.json> <cand.json>` | Compare two `report/v1` files from the same partition and grader (`replay-engine/0.1.3`) and emit `comparison/v1`. | `--policy`, `--manifest`, `--allow-policy-change`, `--json`, `--output`, `--junit`, `--markdown` |
-| `import-otel <spans.json>` | Project an OTLP/HTTP JSON export (up to 8 MiB) carrying `agentostat.event` span attributes into bounded JSONL. | `--output` (refuses overwrite) |
+| `import-otel <spans.json>` | Project an OTLP/HTTP JSON export (up to 8 MiB) carrying `agentostat.event` span attributes into bounded JSONL. | `--output` (refuses overwrite), optional `--response` (paired collector JSON, 64 KiB maximum) |
 | `review <suite.jsonl>` | Stratified Bernoulli audit queue sampling, 9-criterion consensus/dispute aggregation, and optional host-frame prevalence/pair audit. | `--seed`, `--floor` or `--frame`, `--labels`, `--pairs`, `--missing`, `--output` |
+
+Pair an export with the response from the same request. The importer cannot authenticate that pairing. Following the [OTLP response format](https://opentelemetry.io/docs/specs/otlp/#partial-success), the CLI reports counts and a message flag without printing collector text. A warning with zero rejections permits import. A positive rejection count blocks JSONL output (exit 2) because the response cannot identify the affected cases. With no receipt, response_present is false and delivery remains unverified. Embedded partialSuccess is supported for combined fixtures. For diagnostics only, import_otel_with_report returns the projected data even on rejection.
 
 ## Core Python modules (`quality_engine`)
 
