@@ -77,9 +77,19 @@ def test_sampling_estimates_known_total() -> None:
 
 def test_snapshot() -> None:
     rev = RevisionSet(agent="a", corpus="k")
-    case = ReplayEnvelope.model_validate(example()).model_copy(update={"revisions": rev})
+    raw = example()
+    raw["revisions"] = rev
+    for event in raw["events"]:
+        event["revisions"] = rev
+    case = ReplayEnvelope.model_validate(raw)
     layer = FaultLayer.PROMPT_INSTRUCTION
-    snap = Snapshot(rev, {layer: {"prompt": "line1"}}, frozenset(), frozenset())
+    snap = Snapshot(
+        rev,
+        {layer: {"prompt": "line1"}},
+        frozenset(),
+        frozenset(),
+        partition=case.scope.partition_key,
+    )
     r = RCARecord(
         snapshot_revision="a",
         kb_version="k",
@@ -114,7 +124,11 @@ def test_incident_tracker_lifecycle_and_diagnosis() -> None:
 
     # Attach validated 5-layer RCA diagnosis; starts unverified until separate reproduction.
     snap = Snapshot(
-        rev, {FaultLayer.PROMPT_INSTRUCTION: {"prompt": "line1"}}, frozenset(), frozenset()
+        rev,
+        {FaultLayer.PROMPT_INSTRUCTION: {"prompt": "line1"}},
+        frozenset(),
+        frozenset(),
+        partition=failing[0].scope.partition_key,
     )
     rca = RCARecord(
         snapshot_revision=rev.agent,
@@ -224,3 +238,63 @@ def test_incident_tracker_lifecycle_and_diagnosis() -> None:
     assert stats["reopened_count"] == 1
     assert stats["resolved"] is False
     assert stats["diagnosis_verified"] is True
+
+
+@pytest.mark.parametrize("layer", list(FaultLayer))
+def test_scoped_diagnosis_all_layers(layer: FaultLayer) -> None:
+    from dataclasses import replace
+
+    from examples.draft_review import run
+
+    base = run("a", "first")
+    fetch, answer = base.events
+    case = base.model_copy(
+        update={"events": [fetch.model_copy(update={"trace_id": "aa", "span_id": "bb"}), answer]}
+    )
+    snapshot = Snapshot(
+        case.revisions,
+        {layer: {"src/config": "one\ntwo"}},
+        frozenset({"policy@1", "unseen@1"}),
+        frozenset({("aa", "bb")}),
+        case.scope.partition_key,
+    )
+    anchor = {FaultLayer.KB_CONTENT: "policy@1", FaultLayer.UPSTREAM_API: "span:bb"}.get(
+        layer, "src/config:1-2"
+    )
+    record = RCARecord(
+        snapshot_revision=case.revisions.agent,
+        kb_version=case.revisions.corpus,
+        fault_layer=layer,
+        anchor=anchor,
+        mechanism="hypothesis",
+    )
+    assert snapshot.validate(case, record).startswith("sha256:") and not record.verified
+    with pytest.raises(ValueError, match="deployment"):
+        replace(snapshot, partition=("foreign", "support_eu", "ci")).validate(case, record)
+    with pytest.raises(ValueError, match="deployment"):
+        snapshot.validate(
+            case.model_copy(
+                update={"events": [fetch, answer.model_copy(update={"revisions": RevisionSet()})]}
+            ),
+            record,
+        )
+    with pytest.raises(ValueError, match="deployment"):
+        other_run = run("other", "first")
+        snapshot.validate(case.model_copy(update={"events": [fetch, other_run.events[1]]}), record)
+    if layer == FaultLayer.KB_CONTENT:
+        with pytest.raises(ValueError, match="Unknown document"):
+            replace(snapshot, documents=frozenset()).validate(case, record)
+        with pytest.raises(ValueError, match="Unknown document"):
+            snapshot.validate(case, record.model_copy(update={"anchor": "unseen@1"}))
+        invalid = fetch.model_copy(update={"payload": {"stale_doc_ids": "policy@1"}})
+        with pytest.raises(ValueError, match="Malformed"):
+            snapshot.validate(case.model_copy(update={"events": [invalid, answer]}), record)
+    elif layer == FaultLayer.UPSTREAM_API:
+        with pytest.raises(ValueError, match="Unknown span"):
+            replace(snapshot, spans=frozenset({("ff", "bb")})).validate(case, record)
+        other = answer.model_copy(update={"trace_id": "ff", "span_id": "bb"})
+        with pytest.raises(ValueError, match="ambiguous"):
+            snapshot.validate(case.model_copy(update={"events": [case.events[0], other]}), record)
+    else:
+        with pytest.raises(ValueError, match="source range"):
+            replace(snapshot, files={}).validate(case, record)

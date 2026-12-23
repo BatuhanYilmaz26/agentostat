@@ -61,6 +61,10 @@ The Python MCP 2.3.0 test client exercises the [2026-07-28 request metadata and 
 
 IncidentTracker.verify_diagnosis now takes the cluster, original case, fresh rerun and keyword receipt from an authorized harvest. A digest alone is insufficient. Replaying a different run with identical failed checks establishes reproduction of the symptom. The proposed causal mechanism remains a hypothesis. The host authenticates the reviewer and provides the authorized receipt. The in-memory tracker rejects changed operation identities on redelivery and retains an ingestion gap until reconcile_ingestion receives a complete audit covering the known failures. The acceptance example shows a later recurrence reopening the incident after a passing correction.
 
+### Diagnosis evidence
+
+The host constructs `review.Snapshot` with an explicit partition tuple (tenant, project, environment), approved source files by fault layer, versioned document IDs and trace/span ID pairs. Authorize the snapshot before making it available. Every event must match the case scope and deployment. An upstream reference must resolve to exactly one trace. A knowledge reference must be present in both the approved snapshot and a retrieval event. A validated anchor establishes evidence location only.
+
 ## Generation budgets
 
 The native adapters request 512 output tokens by default, with explicit limits from 1 to 4096. They reject reported output above the requested limit. The Vertex adapter counts [additional thinking tokens](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/GenerateContentResponse) separately and applies the local acceptance limit to the sum. A rejected response may already have incurred charges. Keep a conservative pre-call reservation and reconcile actual billing. The [sandbox probe](cloud-sandbox.md) also requires a shared budget_id for permits in the same spending window.

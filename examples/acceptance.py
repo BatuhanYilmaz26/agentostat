@@ -238,6 +238,7 @@ def walkthrough(root: Path) -> dict[str, Any]:
         {FaultLayer.RETRIEVER_CONFIG: {"rank": "first"}},
         frozenset(),
         frozenset(),
+        partition=base_env.scope.partition_key,
     )
     rca = RCARecord(
         snapshot_revision=base_env.revisions.agent,

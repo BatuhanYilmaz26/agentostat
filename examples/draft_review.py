@@ -79,7 +79,11 @@ def demonstrate(output: Path) -> Draft:
         mechanism="first result wins",
     )
     snapshot = Snapshot(
-        case.revisions, {FaultLayer.RETRIEVER_CONFIG: {"rank": "first"}}, frozenset(), frozenset()
+        case.revisions,
+        {FaultLayer.RETRIEVER_CONFIG: {"rank": "first"}},
+        frozenset(),
+        frozenset(),
+        partition=case.scope.partition_key,
     )
     rerun = run("reproduction", "first")
     receipt = harvest(

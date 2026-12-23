@@ -190,30 +190,47 @@ class Snapshot:
     revisions: RevisionSet
     files: Mapping[FaultLayer, Mapping[str, str]]
     documents: frozenset[str]
-    spans: frozenset[str]
+    spans: frozenset[tuple[str, str]]
+    partition: tuple[str, str, str]
 
     def validate(self, case: ReplayEnvelope, record: RCARecord) -> str:
         if (
-            case.revisions != self.revisions
+            case.scope.partition_key != self.partition
+            or any(e.scope != case.scope or e.revisions != self.revisions for e in case.events)
+            or case.revisions != self.revisions
             or record.snapshot_revision != self.revisions.agent
             or record.kb_version != self.revisions.corpus
             or "unknown" in (record.snapshot_revision, record.kb_version)
         ):
             raise ValueError("Wrong deployment")
+        # Revalidate even a Pydantic model copied with unchecked updates.
+        record = RCARecord.model_validate(record.model_dump())
         anchor = record.anchor
         if record.fault_layer == FaultLayer.KB_CONTENT:
-            if anchor not in self.documents or not any(
-                anchor in e.payload.get("active_doc_ids", []) + e.payload.get("stale_doc_ids", [])
-                for e in case.events
-                if e.kind == "retrieval"
-            ):
+            found = False
+            for event in case.events:
+                if event.kind != "retrieval":
+                    continue
+                for field in ("active_doc_ids", "stale_doc_ids"):
+                    values = event.payload.get(field, [])
+                    if not isinstance(values, list) or any(
+                        not isinstance(value, str) for value in values
+                    ):
+                        raise ValueError("Malformed document evidence")
+                    if anchor in values:
+                        found = True
+            if anchor not in self.documents or not found:
                 raise ValueError("Unknown document")
             source = anchor
         elif record.fault_layer == FaultLayer.UPSTREAM_API:
             span = anchor.removeprefix("span:")
-            if span not in self.spans or not any(e.span_id == span for e in case.events):
+            traces = {e.trace_id for e in case.events if e.span_id == span}
+            if len(traces) != 1:
+                raise ValueError("Unknown or ambiguous span")
+            trace = next(iter(traces))
+            if not trace or (trace, span) not in self.spans:
                 raise ValueError("Unknown span")
-            source = span
+            source = trace + ":" + span
         else:
             path, lines = anchor.rsplit(":", 1)
             start, end = map(int, lines.split("-"))
@@ -225,7 +242,7 @@ class Snapshot:
                 or path.startswith("/")
                 or "\\" in path
                 or ":" in path
-                or ".." in path.split("/")
+                or any(part in {"", ".", ".."} for part in path.split("/"))
             ):
                 raise ValueError("Unknown source range")
         return canonical_digest(
