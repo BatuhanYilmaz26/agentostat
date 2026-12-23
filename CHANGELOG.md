@@ -4,6 +4,13 @@
 
 The repository is available under [MIT](LICENSE). No package index publication is implied. See the [verification ledger](docs/verification.md) for what has run.
 
+### Migration notes for source users
+
+- Build [diagnosis snapshots](docs/api-reference.md#diagnosis-evidence) with the deployment partition and approved trace/span pairs. Pass the original failure, fresh rerun and a matching harvest receipt to `IncidentTracker.verify_diagnosis`. A digest by itself no longer verifies reproduction.
+- Treat rejected or missing spans as incomplete evidence. Check the OTLP import diagnostics before deciding a run passed.
+- Include a shared `budget_id` for permits in the same [cloud spending window](docs/cloud-sandbox.md). [Temporal schedules](docs/schedules.md) now require the staged approval digest and a shared admission directory.
+- Added a [read-only MCP endpoint](docs/api-reference.md#mcp-replay-resource), [multi-partition deletion recovery](docs/server.md), isolated Docker checks, and release bundle verification before registry promotion.
+
 ### Replay and evaluation
 
 - Grader replay-engine/0.1.3 adds synthetic invoice field checks and delegation scope checks to replay/v1. Recompute both sides of any comparison using the same grader. Older readers must be upgraded before sending the new event kinds.

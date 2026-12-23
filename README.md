@@ -30,6 +30,7 @@ Open the printed folder. Start with comparison.md to see a superseded citation f
 | --- | --- |
 | Complete step-by-step manual walkthrough | [Manual testing guide](docs/manual-testing.md) |
 | CLI subcommands, Python modules and HTTP routes | [API and CLI reference](docs/api-reference.md) |
+| Read-only MCP replay with scoped access tokens | [MCP resource](docs/api-reference.md#mcp-replay-resource) |
 | Review grants, two independent reviewers and deletion | [Private services](docs/server.md) |
 | Background runs, worker recovery and stopping jobs | [Temporal operations](docs/schedules.md) |
 | Cloud credentials and a cost-bounded test plan | [Three-cloud setup](docs/cloud-sandbox.md) |

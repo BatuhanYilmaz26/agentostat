@@ -1,5 +1,18 @@
 # Verification ledger
 
+## 23 December 2026 · recovery and release candidate
+
+At [88472af](https://github.com/BatuhanYilmaz26/agentostat/commit/88472af), [hosted CI](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/51288753409) and [evidence contracts](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/51288753488) passed. Local offline checks passed 179 tests and three subtests with nine stack checks skipped. The [isolated Docker run](manual-testing.md#6-optional-local-docker-integration-stack) passed 188 tests and three subtests with the stack enabled. The three burst checks ran separately and passed. An OpenTelemetry deprecation warning remains. Python OTLP and the TypeScript producer under Node 26.15.0 reported the same passing tool receipt with three evidence IDs and unknown cost.
+
+| Area | Executed evidence | Still needs independent evidence |
+| --- | --- | --- |
+| Replay and diagnosis | [Trace checks](../src/quality_engine/replay/otel_importer.py) reject incomplete evidence. [Five diagnosis layers](../tests/unit/test_review.py) check scoped sources, observed documents and trace/span pairs. A fresh failed rerun and matching harvest receipt are required to reproduce a symptom | Upstream exporter behavior, approved source access and expert causal assessment |
+| Host recovery | [Process-loss test](../tests/unit/test_host_boundary.py) killed a synthetic worker after the effect committed. Eight retries reconciled one receipt. [PostgreSQL restores](../tests/integration/test_review_server.py) included an older dump, three interleaved erasures for two tenants and a second pass with zero pending deletions | Authoritative effect connector, independent inventory, full log recovery and measured regional objectives |
+| Services and jobs | [MCP replay](api-reference.md#mcp-replay-resource) ran with local signed tokens and a Python client over ASGI. [Temporal](schedules.md) exercised retries, cancellation and scoped admission limits. [Provider probes](cloud-sandbox.md) exercised shared local spend reservations with fixtures | External issuer, ingress, authenticated destination, sustained schedules, real budget reconciliation and deployment drills |
+| Evaluation | [Field tests](../tests/unit/test_field.py) checked stratified estimates across 120 seeds. [Optimizer benchmark](../tests/unit/test_optimizer_benchmark.py) used eight synthetic development pairs per search method and a manual comparator | Independent double review, provider calibration, externally measured quality, cost and canary outcomes |
+
+The frozen audit reported no findings in 41 server packages. Across 126 checkout packages it reported eight entries for four CVEs in `orjson 3.13.0` with no listed fix. Keep the optional CX lab restricted to synthetic inputs. CI checks the server SBOM and rebuilds the wheel from the source distribution. The [release workflow](../.github/workflows/release.yml) is separate. No registry upload, production rollout or paid inference is implied by these checks.
+
 ## 20 December 2026 · release engineering, multi-Python CI and evaluation hardening
 
 - **Multi-Python hosted CI (`ubuntu-24.04`):** [CI workflow](../.github/workflows/ci.yml) verified formatting, linting, strict mypy (Python 3.12 and 3.14), full offline pytest suite, server-only `uv audit` (41 packages, 0 vulnerabilities), CycloneDX SBOM isolation, and fresh clean wheel installation with CLI exits `1 / 0 / 2` across **Python 3.12, 3.13, and 3.14** (initial green run [50610115980](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/50610115980)).
