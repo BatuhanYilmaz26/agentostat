@@ -107,7 +107,13 @@ python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environm
 python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environment --checkpoint $env:TRUSTED_CHECKPOINT --database isolated_restore --apply
 ```
 
-Repeat the dry check and require zero outstanding deletions. The utility checks a single partition's history and tombstones. Only a suffix of erasures with their original timestamps and matching generated positions is recoverable. An older projection missing timestamps, unexpected activity, divergence, sequence gaps or more than 100,000 events requires database-level recovery. PostgreSQL sequences can advance even after rollback. Discard a failed recovery copy and start from a fresh restore. Do not retry by changing sequence values.
+For interleaved erasures on the same database, supply an independently authorized journal, partition and checkpoint for every additional partition in the restore inventory. The same file can contain several partition journals. For example, run this dry check before repeating the identical command with `--apply`.
+
+```powershell
+python -m quality_engine.recovery reports.sqlite3 region/tenant/project/environment --checkpoint $env:TRUSTED_CHECKPOINT --database isolated_restore --include second.sqlite3 region/second/project/environment $env:SECOND_CHECKPOINT
+```
+
+The command accepts up to 64 partitions and 100,000 journal events in total. It checks each history under its own row policy in one transaction, then replays missing deletions in database position order. A bad checkpoint, overlapping positions or a gap inside the deletion suffix stops the batch. The dry check cannot prove the identity sequence will generate the first expected position or that the inventory is complete. Repeat the dry check after applying and require zero outstanding deletions. Only a suffix of erasures with their original timestamps and matching generated positions is recoverable. An older projection missing timestamps, unexpected activity, divergence, sequence gaps or more than 100,000 events requires database-level recovery. PostgreSQL sequences can advance even after rollback. Discard a failed recovery copy and start from a fresh restore. Do not retry by changing sequence values.
 
 Before opening traffic verify all partitions against an independent inventory, invalidate stale release grants, reconcile ballots, downstream exports and retention obligations, and repeat isolation tests. This procedure does not restore lost votes, reauthorize a release or erase backups held elsewhere.
 

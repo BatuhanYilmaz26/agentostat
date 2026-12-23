@@ -20,7 +20,8 @@ from examples.plain_python_replay import example
 from examples.stack_check import address
 from quality_engine.identity import Access
 from quality_engine.projection import Projection
-from quality_engine.recovery import Snapshot, recover
+from quality_engine.recovery import RecoveryTarget, Snapshot, recover, recover_many
+from quality_engine.replay import canonical_digest
 from quality_engine.review import RUBRIC
 from quality_engine.review_server import api, boundary, check_role, migrate, transaction
 from quality_engine.service import Principal
@@ -57,6 +58,8 @@ async def test_isolation(tmp_path: Path) -> None:
             journal = Snapshot.read(Projection(tmp_path / "analytics.db", boundary(p)))
             await restore_drill(admin, name, dsn, project)
             await restore_drill(admin, name, dsn, project, before, journal)
+            backup, targets = await interleaved_journals(tmp_path, name, dsn, project)
+            await restore_drill(admin, name, dsn, project, backup, targets=targets)
     finally:
         if db_created:
             await admin.execute(f"DROP DATABASE {name}")
@@ -326,6 +329,88 @@ def dump(project: str, name: str) -> bytes:
     ).stdout
 
 
+async def interleaved_journals(
+    tmp_path: Path, name: str, dsn: str, project: str
+) -> tuple[bytes, list[RecoveryTarget]]:
+    principals = [
+        Principal((tenant, "local", "test"), "local", frozenset()) for tenant in ("alpha", "beta")
+    ]
+    items = [canonical_digest(i) for i in ("one", "two")]
+    targets = []
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=1, init=check_role) as pool:
+
+        async def change(index: int, item: str, action: str) -> None:
+            principal = principals[index]
+            scope = boundary(principal)
+            async with transaction(pool, principal) as conn:
+                if action == "submit":
+                    await conn.execute(
+                        "INSERT INTO agentostat.reviews VALUES($1,$2,'{}')", scope, item
+                    )
+                else:
+                    await conn.execute(
+                        "UPDATE agentostat.reviews SET state=NULL WHERE item=$1", item
+                    )
+                await conn.execute(
+                    """INSERT INTO agentostat.changes(boundary,item,action,actor)
+                                  VALUES($1,$2,$3,'test')""",
+                    scope,
+                    item,
+                    action,
+                )
+
+        for i in range(2):
+            for item in items:
+                await change(i, item, "submit")
+        backup = await asyncio.to_thread(dump, project, name)
+        for i, index in [(0, 0), (1, 0), (0, 1)]:
+            await change(i, items[index], "erase")
+        for principal in principals:
+            scope = boundary(principal)
+            async with transaction(pool, principal) as conn:
+                rows = await conn.fetch(
+                    "SELECT position,item,action,created FROM agentostat.changes ORDER BY position"
+                )
+            events = [dict(row, created=row["created"].isoformat()) for row in rows]
+            page = dict(boundary=scope, after=0, head=events[-1]["position"], changes=events)
+            projection = Projection(tmp_path / "batch.sqlite3", scope)
+            projection.apply(json.dumps(dict(page, digest=canonical_digest(page))).encode())
+            snapshot = Snapshot.read(projection)
+            targets.append(RecoveryTarget(principal, snapshot, snapshot.digest))
+    return backup, targets
+
+
+async def check_batch(pool: Any, target: str, targets: list[RecoveryTarget]) -> None:
+    from dataclasses import replace
+
+    a, b = targets
+    for invalid, message in [
+        ([a], "Sequence gap"),
+        ([a, a], "Untrusted"),
+        ([a, replace(b, checkpoint=a.checkpoint)], "Untrusted"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            await recover_many(pool, invalid, database=target, apply=True)
+    assert await recover_many(pool, targets, database=target) == 3
+    for t in targets:
+        async with transaction(pool, t.principal) as conn:
+            assert (
+                await conn.fetchval(
+                    "SELECT count(*) FROM agentostat.reviews WHERE state IS NOT NULL"
+                )
+                == 2
+            )
+    assert await recover_many(pool, [b, a], database=target, apply=True) == 3
+    assert await recover_many(pool, targets, database=target, apply=True) == 0
+    for t, expected in [(a, 2), (b, 1)]:
+        async with transaction(pool, t.principal) as conn:
+            assert (
+                await conn.fetchval("SELECT count(*) FROM agentostat.reviews WHERE state IS NULL")
+                == expected
+            )
+    assert await pool.fetchval("SELECT count(*) FROM agentostat.reviews") == 0
+
+
 async def restore_drill(
     admin: Any,
     name: str,
@@ -333,6 +418,7 @@ async def restore_drill(
     project: str,
     before: bytes | None = None,
     journal: Snapshot | None = None,
+    targets: list[RecoveryTarget] | None = None,
 ) -> None:
     """Dump to memory, restore into another disposable DB and verify deletion safety."""
     import subprocess
@@ -365,6 +451,9 @@ async def restore_drill(
             dsn.rsplit("/", 1)[0] + "/" + target, min_size=1, max_size=1, init=check_role
         ) as pool:
             p = Principal(("demo", "local", "test"), "local", frozenset())
+            if targets:
+                await check_batch(pool, target, targets)
+                return
             if journal:
 
                 async def repair(apply: bool = False) -> int:

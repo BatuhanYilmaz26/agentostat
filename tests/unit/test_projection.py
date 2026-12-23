@@ -161,3 +161,26 @@ def test_notification_exhaustion_and_erasure(
     )
     with pytest.raises(LookupError):
         queue.resolve(reviewer, notice.key)
+
+
+async def test_batch_restore_refuses_untrusted_inputs_before_connecting() -> None:
+    from quality_engine.recovery import RecoveryTarget, Snapshot, recover_many
+    from quality_engine.review_server import boundary
+    from quality_engine.service import Principal
+
+    def target(tenant: str, position: int) -> RecoveryTarget:
+        p = Principal((tenant, "example", "test"), "local", frozenset())
+        journal = Snapshot(boundary(p), ((position, "item", "submit", "fingerprint", None),))
+        return RecoveryTarget(p, journal, journal.digest)
+
+    a = target("alpha", 1)
+    b = target("beta", 1)
+    for targets, message in [
+        ([], "batch size"),
+        ([a] * 65, "batch size"),
+        ([a, a], "Untrusted"),
+        ([a, b], "Conflicting"),
+        ([RecoveryTarget(b.principal, a.snapshot, a.checkpoint)], "Untrusted"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            await recover_many(None, targets, database="quarantine", apply=True)
