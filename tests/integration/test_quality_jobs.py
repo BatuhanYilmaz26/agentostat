@@ -9,6 +9,7 @@ from temporalio.client import Client
 from temporalio.worker import Replayer
 
 from examples.quality_jobs import Job, LocalActivities, QualityWorkflow, schedule, worker
+from examples.stack_check import address
 from quality_engine.replay import load_replay_suite, run_replay_suite
 
 
@@ -42,7 +43,7 @@ def test_duplicate_jobs_and_budgets(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires Temporal")
 async def test_history_replay(tmp_path: Path) -> None:
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     queue = "proof-" + uuid4().hex
     actions = LocalActivities(tmp_path, ("legacy", "build", "fixture"))
     job = Job("review", store(tmp_path))
@@ -91,7 +92,7 @@ async def test_schedule_lifecycle(tmp_path: Path) -> None:
 
     from examples.quality_jobs import bounded_schedule, stop_schedule
 
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     digest = store(tmp_path)
     actions = LocalActivities(tmp_path, ("legacy", "build", "fixture"))
     for job in (
@@ -156,12 +157,12 @@ async def test_job_control(
     name = "test-" + uuid4().hex
     monkeypatch.setenv("AGENTOSTAT_PARTITION", "legacy/build/fixture")
     monkeypatch.setenv("AGENTOSTAT_JOB_DIR", str(tmp_path))
-    monkeypatch.setenv("TEMPORAL_ENDPOINT", "127.0.0.1:7233")
+    monkeypatch.setenv("TEMPORAL_ENDPOINT", address(7233))
     monkeypatch.setenv("TEMPORAL_NAMESPACE", "default")
     monkeypatch.delenv("TEMPORAL_CERT_FILE", raising=False)
     with pytest.raises(KeyError):
         tls_config("temporal.example:7233")
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     path = tmp_path / "job.json"
     path.write_text(
         json.dumps(dict(mode="review", source=store(tmp_path), expires=int(time.time()) + 600))
@@ -231,7 +232,7 @@ async def test_in_flight_cancellation(tmp_path: Path) -> None:
                 saw_cancel.set()
             return super().execute(job, cancelled)
 
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     queue = "cancel-" + uuid4().hex
     job = Job("review", store(tmp_path))
     actions = Delayed(tmp_path, ("legacy", "build", "fixture"))
@@ -262,7 +263,7 @@ def test_operator_permit_persistence(tmp_path: Path) -> None:
     from examples.quality_jobs import SchedulePermit
 
     partition = ("legacy", "build", "fixture")
-    permit = SchedulePermit(tmp_path, partition, "127.0.0.1:7233", "default", "queue")
+    permit = SchedulePermit(tmp_path, partition, address(7233), "default", "queue")
     job = Job("review", store(tmp_path), expires=int(time.time()) + 600)
     digest = permit.stage(job, 2, 1)
     assert permit.stage(job, 2, 1) == digest
@@ -297,9 +298,9 @@ async def test_worker_admission(tmp_path: Path) -> None:
     from examples.quality_jobs import SchedulePermit
 
     queue = "permit-" + uuid4().hex
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     grant = SchedulePermit(
-        tmp_path, ("legacy", "build", "fixture"), "127.0.0.1:7233", client.namespace, queue
+        tmp_path, ("legacy", "build", "fixture"), address(7233), client.namespace, queue
     )
     job = Job("review", store(tmp_path), expires=int(time.time()) + 600)
     digest = grant.stage(job, 2, 1)

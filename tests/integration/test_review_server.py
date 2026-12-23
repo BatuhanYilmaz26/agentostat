@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from examples.plain_python_replay import example
+from examples.stack_check import address
 from quality_engine.identity import Access
 from quality_engine.projection import Projection
 from quality_engine.recovery import Snapshot, recover
@@ -24,7 +25,7 @@ from quality_engine.review import RUBRIC
 from quality_engine.review_server import api, boundary, check_role, migrate, transaction
 from quality_engine.service import Principal
 
-ADMIN = "postgresql://agentostat:agentostat@127.0.0.1:5432/"
+ADMIN = f"postgresql://agentostat:agentostat@{address(5432)}/"
 pytestmark = pytest.mark.skipif(
     os.getenv("AGENTOSTAT_LOCAL_STACK") != "1", reason="Requires disposable Compose database"
 )
@@ -48,7 +49,7 @@ async def test_isolation(tmp_path: Path) -> None:
                 await check_role(owner)
         finally:
             await owner.close()
-        dsn = f"postgresql://{role}:{password}@127.0.0.1:5432/{name}"
+        dsn = f"postgresql://{role}:{password}@{address(5432)}/{name}"
         before = await exercise(tmp_path, dsn)
         if project := os.getenv("AGENTOSTAT_RESTORE_PROJECT"):
             assert before

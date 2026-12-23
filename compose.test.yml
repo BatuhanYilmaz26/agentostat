@@ -1,0 +1,12 @@
+# Only publish the five ports used by the disposable integration harness.
+services:
+  postgres:
+    ports: !override ["127.0.0.1::5432"]
+  phoenix:
+    ports: !override ["127.0.0.1::6006"]
+  otel-collector:
+    ports: !override ["127.0.0.1::4318"]
+  litellm:
+    ports: !override ["127.0.0.1::4000"]
+  temporal:
+    ports: !override ["127.0.0.1::7233"]

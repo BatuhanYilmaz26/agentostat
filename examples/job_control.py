@@ -18,11 +18,14 @@ from examples.quality_jobs import (
     stop_schedule,
     worker,
 )
+from examples.stack_check import address
 from quality_engine.schemas.replay import reject_duplicate_keys
 
 
 def tls_config(endpoint: str) -> TLSConfig | bool:
-    if endpoint == "127.0.0.1:7233":
+    if endpoint == "127.0.0.1:7233" or (
+        os.getenv("AGENTOSTAT_LOCAL_STACK") == "1" and endpoint == address(7233)
+    ):
         return False
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]+:[0-9]{1,5}", endpoint):
         raise ValueError("Invalid host")

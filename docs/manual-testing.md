@@ -73,17 +73,13 @@ Expected: zero formatting/lint/mypy errors, all offline unit tests passing, and 
 
 ## 6. Optional local Docker integration stack
 
-Start a disposable loopback stack (PostgreSQL + pgvector, Arize Phoenix, OTel Collector, LiteLLM proxy, Temporal dev server) to exercise forced RLS, blind two-reviewer voting, pre-erasure backup recovery, OTel redaction canaries, and Temporal worker crash recovery:
+Run the [stack harness](../examples/stack_check.py) with the checkout dependencies and the five Compose images already cached. It uses a fresh project name, an empty Compose environment file and [port overrides](https://docs.docker.com/reference/compose-file/merge/#replace-value) to isolate PostgreSQL, Phoenix, the collector, LiteLLM and Temporal. Each service has a Docker-assigned loopback port. Other projects may keep the default ports. The harness disables image pulls and builds, checks the actual mappings, enables the restore drill and removes its own containers and volumes on exit.
 
 ```powershell
-docker compose -p agentostat-lab up -d
-$env:AGENTOSTAT_LOCAL_STACK = "1"
-$env:AGENTOSTAT_RESTORE_PROJECT = "agentostat-lab"
-uv run --offline --no-sync python -m pytest -q tests/integration
-Remove-Item Env:AGENTOSTAT_RESTORE_PROJECT
-Remove-Item Env:AGENTOSTAT_LOCAL_STACK
-docker compose -p agentostat-lab down -v
+uv run --offline --no-sync python -m examples.stack_check --full --load
 ```
+
+Omit --full to run the integration suite alone. Add --load for the three synthetic burst checks. The integration suite exercises database isolation, blind ballots, deletion recovery, collector redaction, worker loss, schedule approval and cancellation. The harness prints its unique project name before startup. After a forced process exit, inspect that exact project's containers and volumes before cleaning up. Avoid pointing tests at a shared database.
 
 ## 7. Optional cloud sandbox qualification
 

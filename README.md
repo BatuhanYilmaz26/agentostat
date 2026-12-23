@@ -153,7 +153,13 @@ uv run --no-sync python -m pytest -q
 
 ### Optional local integration lab
 
-Use a disposable local stack with ports 4000, 4317, 4318, 5432, 6006, 7233 and 8233 available. The integration checks write fixture policies to the local database. Use an empty environment for provider keys. The checks use a synthetic approval, an HTTP MCP server on a temporary loopback port and a simulated gateway outage.
+For a self-cleaning test run alongside other applications, use the [isolated stack harness](docs/manual-testing.md#6-optional-local-docker-integration-stack) with existing cached images. It discovers temporary loopback ports and exercises restore and load checks.
+
+```powershell
+uv run --offline --no-sync python -m examples.stack_check --full --load
+```
+
+For interactive inspection, use a disposable local stack with ports 4000, 4317, 4318, 5432, 6006, 7233 and 8233 available. The integration checks write fixture policies to the local database. Use an empty environment for provider keys. The checks use a synthetic approval, an HTTP MCP server on a temporary loopback port and a simulated gateway outage.
 
 ```powershell
 docker compose -p agentostat-lab up -d

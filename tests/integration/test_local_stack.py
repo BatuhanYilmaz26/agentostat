@@ -23,6 +23,7 @@ from examples.cx_agent_langgraph_temporal.workflow import (
     CXSupportWorkflow,
 )
 from examples.rag_service_pydantic_ai import PgVectorHybridRetriever, default_policy_corpus
+from examples.stack_check import address
 from quality_engine.config import Settings
 from quality_engine.telemetry import (
     PhoenixTelemetryAdapter,
@@ -36,7 +37,7 @@ pytestmark = pytest.mark.skipif(
 
 
 async def test_postgres_bootstrap_and_versioned_search() -> None:
-    db = PgVectorHybridRetriever("postgresql://agentostat:agentostat@127.0.0.1:5432/agentostat")
+    db = PgVectorHybridRetriever(f"postgresql://agentostat:agentostat@{address(5432)}/agentostat")
     try:
         await asyncio.gather(db.initialize(), db.initialize())
         for _ in range(2):
@@ -54,7 +55,7 @@ async def test_redacted_collector_round_trip() -> None:
     async with httpx.AsyncClient(trust_env=False, timeout=2) as client, asyncio.timeout(90):
         while True:
             try:
-                response = await client.get("http://127.0.0.1:4000/health/liveliness")
+                response = await client.get(f"http://{address(4000)}/health/liveliness")
             except httpx.TransportError:
                 await asyncio.sleep(1)
                 continue
@@ -62,7 +63,7 @@ async def test_redacted_collector_round_trip() -> None:
                 response.raise_for_status()
                 break
             await asyncio.sleep(1)
-    cfg = Settings(otel_exporter_otlp_endpoint="http://127.0.0.1:4318")
+    cfg = Settings(otel_exporter_otlp_endpoint=f"http://{address(4318)}")
     conversation = str(uuid4())
     provider = build_tracer_provider(settings=cfg)
     with provider.get_tracer("test").start_as_current_span("retrieval") as span:
@@ -76,7 +77,7 @@ async def test_redacted_collector_round_trip() -> None:
             }
         )
     await asyncio.to_thread(provider.shutdown)
-    adapter = PhoenixTelemetryAdapter("http://127.0.0.1:6006")
+    adapter = PhoenixTelemetryAdapter(f"http://{address(6006)}")
     try:
         for _ in range(20):
             now = datetime.now(UTC)
@@ -129,7 +130,7 @@ async def mcp_url() -> AsyncIterator[str]:
 
 def _start_fixture_worker(url: str, queue: str) -> None:
     async def serve() -> None:
-        client = await Client.connect("127.0.0.1:7233")
+        client = await Client.connect(address(7233))
         async with _fixture_gate() as gate:
             worker = build_cx_worker(client, builder=_builder(url, gate), task_queue=queue)
             await worker.run()
@@ -155,7 +156,7 @@ def _builder(mcp_url: str, gate: httpx.AsyncClient) -> Any:
 
 
 async def test_temporal_worker_handoff(mcp_url: str) -> None:
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     initial: CXAgentState = {
         "context": {
             "tenant_id": "sandbox",

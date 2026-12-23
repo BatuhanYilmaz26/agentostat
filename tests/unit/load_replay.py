@@ -15,6 +15,7 @@ import uvicorn
 from test_identity import Issuer
 
 from examples.plain_python_replay import example
+from examples.stack_check import address
 from quality_engine.identity import Access
 from quality_engine.service import create_replay_app
 
@@ -92,7 +93,7 @@ async def test_loopback_during_audit_backlog(tmp_path: Path) -> None:
     src = Path("docs/contracts/candidate.jsonl")
     digest = run_replay_suite(load_replay_suite(src)).suite_digest[7:]
     await asyncio.to_thread(shutil.copyfile, src, tmp_path / (digest + ".jsonl"))
-    client = await Client.connect("127.0.0.1:7233")
+    client = await Client.connect(address(7233))
     queue = "burst-" + uuid4().hex
     full = threading.Event()
     release = threading.Event()
