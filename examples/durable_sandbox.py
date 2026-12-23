@@ -2,7 +2,7 @@
 
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -111,11 +111,13 @@ class Sandbox:
     def revoke(self, intent: Intent) -> None:
         """The host authenticates the revoker. Never reverse an existing effect."""
         self._check(intent)
-        with transaction(self.ledger) as db:
+        with transaction(self.ledger) as db, transaction(self.effects) as remote:
+            if remote.execute("SELECT 1 FROM effects WHERE id=?", (intent.key,)).fetchone():
+                raise ValueError("Reconciliation required")
             if (
                 db.execute(
                     "UPDATE outbox SET state='revoked' WHERE id=? AND digest=? "
-                    "AND state IN ('ready','revoked')",
+                    "AND state IN ('ready','sending','revoked')",
                     (intent.key, intent.digest),
                 ).rowcount
                 != 1
@@ -125,7 +127,9 @@ class Sandbox:
     def approve(self, intent: Intent, *, reviewer: str, digest: str, expires: int) -> None:
         self._check(intent)
         if (
-            not reviewer
+            not isinstance(reviewer, str)
+            or not reviewer.strip()
+            or reviewer != reviewer.strip()
             or reviewer == intent.owner
             or digest != intent.digest
             or type(expires) is not int
@@ -150,6 +154,7 @@ class Sandbox:
         now: int,
         current_revision: str,
         authorized: bool,
+        recheck: Callable[[Intent], tuple[int, str, bool]] | None = None,
         crash_after_commit: bool = False,
         crash_before_commit: bool = False,
     ) -> str:
@@ -186,6 +191,16 @@ class Sandbox:
                 "SELECT state,fence,digest FROM outbox WHERE id=?", (intent.key,)
             ).fetchone() != ("sending", fence, intent.digest):
                 raise ValueError("Stale lease")
+            if recheck is not None:
+                current, revision, allowed = recheck(intent)
+                if (
+                    type(current) is not int
+                    or current < now
+                    or current >= row[1]
+                    or revision != intent.revision
+                    or allowed is not True
+                ):
+                    raise ValueError("Dispatch authorization changed")
             remote.execute(
                 "INSERT OR IGNORE INTO effects VALUES(?,?,?,?)",
                 (
@@ -237,6 +252,9 @@ class Sandbox:
                 "WHERE id=? AND digest=? AND fence=? AND state='sending'",
                 (row[1], intent.key, intent.digest, fence),
             )
-            if updated.rowcount != 1:
+            if updated.rowcount != 1 and db.execute(
+                "SELECT state,receipt FROM outbox WHERE id=? AND digest=? AND fence=?",
+                (intent.key, intent.digest, fence),
+            ).fetchone() != ("done", row[1]):
                 raise ValueError("Stale lease")
         return str(row[1])

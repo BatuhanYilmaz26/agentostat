@@ -129,3 +129,61 @@ def test_mismatched_store_pair(tmp_path: Path) -> None:
         db.execute("UPDATE pairing SET id='other'")
     with pytest.raises(ValueError, match="Unpaired"):
         Sandbox(tmp_path, partition=scope)
+
+
+def _exit_at_receipt(root: Path, intent: Intent) -> None:
+    import os
+
+    class Interrupted(Sandbox):
+        def reconcile(self, intent: Intent, *, fence: int) -> str:
+            os._exit(73)
+
+    Interrupted(root, partition=intent.partition).dispatch(
+        intent, now=1, current_revision="v1", authorized=True
+    )
+
+
+def test_process_exit_after_effect(tmp_path: Path) -> None:
+    import multiprocessing
+
+    intent = Intent("demo", "reserve", "owner", 1500, "USD", "v1", "billing", "test")
+    host = Sandbox(tmp_path, partition=intent.partition)
+    host.approve(intent, reviewer="reviewer", digest=intent.digest, expires=20)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_exit_at_receipt, args=(tmp_path, intent)
+    )
+    child.start()
+    try:
+        child.join(timeout=20)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join()
+        child.close()
+    restored = Sandbox(tmp_path, partition=intent.partition)
+    with pytest.raises(ValueError, match="Reconciliation"):
+        restored.revoke(intent)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        receipts = set(pool.map(lambda _: restored.reconcile(intent, fence=1), range(8)))
+    assert receipts == {restored.dispatch(intent, now=2, current_revision="v1", authorized=True)}
+    with transaction(restored.effects) as db:
+        assert db.execute("SELECT count(*),sum(amount) FROM effects").fetchone() == (1, 1500)
+
+
+@pytest.mark.parametrize(
+    "fresh", [(2, "v2", True), (2, "v1", False), (10, "v1", True), (0, "v1", True)]
+)
+def test_revocation_before_sink_commit(tmp_path: Path, fresh: tuple[int, str, bool]) -> None:
+    intent = Intent("demo", "reserve", "owner", 1500, "USD", "v1", "billing", "test")
+    host = Sandbox(tmp_path, partition=intent.partition)
+    host.approve(intent, reviewer="human", digest=intent.digest, expires=10)
+    with pytest.raises(ValueError, match="changed"):
+        host.dispatch(
+            intent, now=1, current_revision="v1", authorized=True, recheck=lambda _: fresh
+        )
+    host.revoke(intent)
+    with pytest.raises(ValueError, match="Denied"):
+        host.dispatch(intent, now=2, current_revision="v1", authorized=True)
+    with transaction(host.effects) as db:
+        assert db.execute("SELECT count(*) FROM effects").fetchone() == (0,)
