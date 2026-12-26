@@ -8,11 +8,14 @@ name = "agentostat"
 version = "0.1.0"
 license = "MIT"
 license-files = ["LICENSE"]
-description = "Evidence replay, regression gates and scoped quality review for AI applications."
+description = "An ambient quality agent for AI applications: detects problems in traces, tests fixes, and applies them or asks."
 readme = "README.md"
 authors = [{ name = "Batuhan Yilmaz" }]
 keywords = [
     "ai-agents",
+    "llmops",
+    "observability",
+    "human-in-the-loop",
     "evaluation",
     "replay",
     "regression-testing",
@@ -34,7 +37,7 @@ classifiers = [
 ]
 requires-python = ">=3.12"
 
-# Core installs only the HTTP sidecar, schemas and telemetry adapters.
+# Core installs the ambient agent, replay CLI, decision sidecar and telemetry adapters.
 dependencies = [
     "pydantic>=2.10,<3.0",          # Strict v2 contracts shared across HTTP, OTel, and Temporal
     "pydantic-settings>=2.7,<3.0",  # Typed .env / environment configuration with fail-fast validation
@@ -44,6 +47,7 @@ dependencies = [
     "opentelemetry-api>=1.46.1",
     "opentelemetry-sdk>=1.46.1",
     "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+    "opentelemetry-proto>=1.46.1",  # Decodes OTLP exports in the ambient receiver
 ]
 
 [project.urls]
@@ -82,11 +86,11 @@ rag-lab = [
 agentostat = "quality_engine.replay.cli:entrypoint"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/quality_engine/**/*.py", "/src/quality_engine/py.typed", "/pyproject.toml", "/README.md", "/LICENSE"]
+include = ["/src/agentostat/**/*.py", "/src/agentostat/py.typed", "/src/quality_engine/**/*.py", "/src/quality_engine/py.typed", "/pyproject.toml", "/README.md", "/LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 # src-layout prevents tests from accidentally importing un-packaged local folders.
-packages = ["src/quality_engine"]
+packages = ["src/quality_engine", "src/agentostat"]
 
 [tool.ruff]
 line-length = 100

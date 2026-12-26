@@ -6,6 +6,7 @@ import os
 import socket
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -24,7 +25,12 @@ from examples.cx_agent_langgraph_temporal.workflow import (
 )
 from examples.rag_service_pydantic_ai import PgVectorHybridRetriever, default_policy_corpus
 from examples.stack_check import address
+from quality_engine.ambient.agent import Agent
+from quality_engine.ambient.config import AmbientConfig
+from quality_engine.ambient.sources import Poller
+from quality_engine.ambient.store import Store
 from quality_engine.config import Settings
+from quality_engine.sdk import Observer
 from quality_engine.telemetry import (
     PhoenixTelemetryAdapter,
     TelemetryStoreError,
@@ -106,6 +112,43 @@ async def test_redacted_collector_round_trip() -> None:
         pytest.fail("No matching Phoenix span")
     finally:
         await adapter.aclose()
+
+
+async def test_ambient_agent_finds_a_problem_through_collector_and_phoenix(tmp_path: Path) -> None:
+    service = "ambient-" + uuid4().hex[:8]
+    with Observer(
+        service, revision="r1", environment="test", endpoint=f"http://{address(4318)}"
+    ) as observer:
+        for _ in range(2):
+            with observer.run("assistant"):
+                with observer.retrieval("kb") as search:
+                    search.documents([])
+                with observer.model("fixture-1") as call:
+                    call.usage(10, 5)
+                    call.finish("stop")
+    config = AmbientConfig.model_validate(
+        {
+            "root": tmp_path,
+            "source": {"kind": "phoenix", "project": "agentostat", "settle_seconds": 1},
+        }
+    )
+    store = Store(tmp_path / "state.sqlite3")
+    adapter = PhoenixTelemetryAdapter(f"http://{address(6006)}", config.source.project)
+    agent = Agent(config, store, poller=Poller(config, store, adapter))
+    try:
+        for _ in range(60):
+            await agent.tick()
+            found = [i for i in store.incidents("open") if i.service == service]
+            if found and found[0].occurrences == 2:
+                break
+            await asyncio.sleep(0.5)
+        else:
+            pytest.fail("The incident never appeared")
+    finally:
+        await adapter.aclose()
+    assert [(i.detector, i.subject, i.revision) for i in found] == [
+        ("empty_retrieval", "retrieval:kb", "r1")
+    ]
 
 
 @pytest.fixture

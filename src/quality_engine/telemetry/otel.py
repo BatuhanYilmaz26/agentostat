@@ -166,6 +166,8 @@ def populate_retrieval_span(
     span.set_attribute("gen_ai.operation.name", "retrieval")
     span.set_attribute("gen_ai.retrieval.top_k", event.top_k)
     span.set_attribute("gen_ai.data_source.id", event.data_source_id)
+    # The count is safe without content capture and is what reveals an empty retrieval.
+    span.set_attribute("agentostat.retrieval.count", len(event.documents))
     for key, value in context.to_otel_attributes().items():
         span.set_attribute(key, value)
     if capture_content:
@@ -215,7 +217,11 @@ def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTraje
         if raw.context is None:
             continue
         attrs = dict(raw.attributes or {})
-        conv_id = str(attrs.get("gen_ai.conversation.id") or f"trace-{raw.context.trace_id:032x}")
+        conv_id = str(
+            attrs.get("gen_ai.conversation.id")
+            or attrs.get("session.id")
+            or f"trace-{raw.context.trace_id:032x}"
+        )
         status_code = raw.status.status_code
         status: Literal["ok", "error", "unset"] = (
             "error"
@@ -239,22 +245,48 @@ def normalize_readable_spans(spans: Sequence[ReadableSpan]) -> list[SessionTraje
     return group_spans(records)
 
 
+_SCOPE_KEYS = (
+    "tenant.id",
+    "agentostat.project.id",
+    "deployment.environment.name",
+    "agentostat.run.id",
+)
+
+
 def group_spans(records: Sequence[tuple[str, NormalizedSpan]]) -> list[SessionTrajectory]:
-    """Never merge tenants or attribute a mixed-revision session to one deployment."""
+    """Never merge tenants or attribute a mixed-revision session to one deployment.
+
+    Most instrumentation stamps scope on the root span only. A span without a scope value
+    inherits it from its own trace when that trace carries exactly one value. Conflicting
+    values are never resolved by guessing, so those spans stay in separate groups.
+    """
+    stamped: dict[tuple[str, str], set[str]] = {}
+    for conv_id, span in records:
+        if conv_id != f"trace-{span.trace_id}":
+            stamped.setdefault((span.trace_id, "conversation"), set()).add(conv_id)
+        for key in _SCOPE_KEYS:
+            value = span.attributes.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Invalid telemetry scope")
+            stamped.setdefault((span.trace_id, key), set()).add(value)
+
+    def inherit(span: NormalizedSpan, key: str, own: str | None) -> str | None:
+        values = stamped.get((span.trace_id, key), set())
+        return next(iter(values)) if own is None and len(values) == 1 else own
+
     groups: dict[
         tuple[str | None, str, str | None, str | None, str | None], list[NormalizedSpan]
     ] = {}
     for conv_id, span in records:
-        tenant = span.attributes.get("tenant.id")
-        project = span.attributes.get("agentostat.project.id")
-        environment = span.attributes.get("deployment.environment.name")
-        run = span.attributes.get("agentostat.run.id")
-        if any(
-            v is not None and (not isinstance(v, str) or not v.strip())
-            for v in (tenant, project, environment, run)
-        ):
-            raise ValueError("Invalid telemetry scope")
-        groups.setdefault((tenant, conv_id, project, environment, run), []).append(span)
+        tenant, project, environment, run = (
+            inherit(span, key, span.attributes.get(key)) for key in _SCOPE_KEYS
+        )
+        fallback = f"trace-{span.trace_id}"
+        own = None if conv_id == fallback else conv_id
+        conversation = inherit(span, "conversation", own) or fallback
+        groups.setdefault((tenant, conversation, project, environment, run), []).append(span)
 
     def common(items: list[NormalizedSpan], key: str) -> str | None:
         if any(not s.attributes.get(key) for s in items):

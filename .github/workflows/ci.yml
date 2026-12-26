@@ -55,6 +55,11 @@ jobs:
           uv sync --locked --python "${{ matrix.python-version }}" --group checks --group evaluation-lab --group rag-lab --group cx-lab --extra server
       - name: Run offline test suite
         run: uv run --no-sync python -m pytest -q
+      - name: Play the ambient demo and gate a trace export
+        run: |
+          uv run --no-sync agentostat demo --output "$RUNNER_TEMP/demo"
+          uv run --no-sync python -m examples.plain_python_replay --otel > "$RUNNER_TEMP/spans.json"
+          uv run --no-sync agentostat scan "$RUNNER_TEMP/spans.json"
 
   server-package-and-audit:
     runs-on: ubuntu-24.04
@@ -103,7 +108,8 @@ jobs:
           uv pip install --python "$work/venv/bin/python" --no-deps dist/ci-build/agentostat-*.whl
           (
             cd "$work"
-            "$work/venv/bin/python" -I -c "import importlib.metadata as m, quality_engine, quality_engine.identity, quality_engine.review_server, quality_engine.mcp_auth, quality_engine.mcp_server; d=m.distribution('agentostat'); assert d.metadata['License-Expression']=='MIT'"
+            "$work/venv/bin/python" -I -c "import importlib.metadata as m, agentostat, quality_engine, quality_engine.identity, quality_engine.review_server, quality_engine.mcp_auth, quality_engine.mcp_server; d=m.distribution('agentostat'); assert d.metadata['License-Expression']=='MIT'"
+            "$work/venv/bin/agentostat" demo --output "$work/demo"
             status=0
             "$work/venv/bin/agentostat" replay "$GITHUB_WORKSPACE/docs/contracts/cases.jsonl" --output "$work/cases.json" || status=$?
             test "$status" = 1

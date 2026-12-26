@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,7 +75,7 @@ def _id(span: dict[str, Any], name: str, size: int) -> str:
     return val.lower()
 
 
-def _project(span: dict[str, Any]) -> Projection | None:
+def project_span(span: dict[str, Any]) -> Projection | None:
     attrs = span.get("attributes", [])
     if not isinstance(attrs, list) or any(not isinstance(a, dict) for a in attrs):
         raise ValueError("Invalid span attributes")
@@ -119,6 +120,23 @@ def _project(span: dict[str, Any]) -> Projection | None:
                 update={"trace_id": _id(span, "traceId", 32), "span_id": _id(span, "spanId", 16)}
             )
         }
+    )
+
+
+def build_envelope(case_id: str, group: Sequence[Projection]) -> ReplayEnvelope:
+    """Order one case's projections and mark it complete only when every event arrived."""
+    head = group[0]
+    events = sorted([p.event for p in group], key=lambda e: e.seq)
+    return ReplayEnvelope.model_validate(
+        dict(
+            case_id=case_id,
+            scope=head.event.scope,
+            payload_version=head.payload_version,
+            events=events,
+            revisions=head.revisions,
+            terminal_state=head.terminal_state,
+            complete=len(events) == head.expected_events and head.terminal_state == "completed",
+        )
     )
 
 
@@ -184,7 +202,7 @@ def import_otel_with_report(path: Path, *, response: Path | None = None) -> Otlp
         rejected, warning = _receipt(receipt)
         for span in _spans(root):
             total_spans += 1
-            item = _project(span)
+            item = project_span(span)
             if item is None:
                 skipped_spans += 1
                 continue
@@ -210,19 +228,7 @@ def import_otel_with_report(path: Path, *, response: Path | None = None) -> Otlp
     envelopes = []
     lines = []
     for case, group in sorted(groups.items()):
-        head = group[0]
-        events = sorted([p.event for p in group], key=lambda e: e.seq)
-        env = ReplayEnvelope.model_validate(
-            dict(
-                case_id=case,
-                scope=head.event.scope,
-                payload_version=head.payload_version,
-                events=events,
-                revisions=head.revisions,
-                terminal_state=head.terminal_state,
-                complete=len(events) == head.expected_events and head.terminal_state == "completed",
-            )
-        )
+        env = build_envelope(case, group)
         line = env.model_dump_json(exclude_none=True) + "\n"
         if len(line.encode()) > MAX_LINE_BYTES:
             raise ValueError("Projected run exceeds replay limit")

@@ -6,6 +6,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from quality_engine.ambient import cli as ambient
 from quality_engine.replay.compare import (
     MAX_REPORT_BYTES,
     compare_reports,
@@ -27,7 +30,7 @@ from quality_engine.schemas.replay import SuiteManifest, reject_duplicate_keys
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentostat",
-        description="Offline replay validation, deterministic checks, and CI comparison.",
+        description="Watch AI applications for problems, fix them safely, and replay evidence.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -69,6 +72,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cmp_p.add_argument("--output", type=Path, default=None, help="Write comparison JSON to a file.")
     cmp_p.add_argument("--junit", type=Path, default=None, help="Write JUnit XML to a file.")
     cmp_p.add_argument("--markdown", type=Path, default=None, help="Write Markdown summary.")
+    ambient.add_commands(sub)
     return parser
 
 
@@ -108,6 +112,27 @@ def _format_table(report: ReplayReport) -> str:
     return "\n".join(lines)
 
 
+def explain(exc: BaseException) -> str:
+    """Locate an input problem by line and field without echoing the rejected value."""
+    line = getattr(exc, "line_number", None)
+    where = f"Line {line}: " if line is not None else ""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, ValidationError):
+            fields = [
+                f"{'.'.join(str(part)[:40] for part in error['loc']) or 'record'} ({error['type']})"
+                for error in cause.errors(include_input=False, include_context=False)
+            ]
+            extra = f" and {len(fields) - 5} more" if len(fields) > 5 else ""
+            return f"{where}{', '.join(fields[:5])}{extra}."
+        if isinstance(cause, json.JSONDecodeError):
+            return f"{where}malformed JSON at line {cause.lineno}, column {cause.colno}."
+        if isinstance(cause, OSError):
+            return f"{where}{cause.strerror or type(cause).__name__}: {cause.filename}."
+        cause = cause.__cause__
+    return f"{where}{type(exc).__name__}." if where else ""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the offline CLI and return 0 (pass), 1 (blocked), or 2 (invalid)."""
     parser = _build_parser()
@@ -115,6 +140,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_INVALID
+    if args.command in ambient.COMMANDS:
+        return ambient.run(args)
 
     try:
         if args.command == "review":
@@ -226,8 +253,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_text(args.markdown, markdown_payload)
         print(json_payload, end="") if args.as_json else print(markdown_payload, end="")
         return comparison.exit_code
-    except (ReplaySuiteError, ValueError, OSError, RecursionError, OverflowError):
+    except (ReplaySuiteError, ValueError, OSError, RecursionError, OverflowError) as exc:
+        detail = explain(exc)
         print("Invalid or unreadable input. No release decision.", file=sys.stderr)
+        if detail:
+            print(detail, file=sys.stderr)
         return EXIT_INVALID
 
 

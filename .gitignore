@@ -26,6 +26,7 @@ service-account*.json
 .private/
 private/
 .local/
+.agentostat/
 *.private.*
 *.local.*
 AGENTS.md

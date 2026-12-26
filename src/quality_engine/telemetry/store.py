@@ -39,7 +39,13 @@ class TelemetryStoreAdapter(Protocol):
         start_time: datetime,
         end_time: datetime,
         limit: int = 100,
-    ) -> list[SessionTrajectory]: ...
+    ) -> list[SessionTrajectory]:
+        """Return up to ``limit`` spans. A full page may have cut a trace short.
+
+        Callers that need whole traces must narrow the window when the span count reaches
+        the limit, as ``quality_engine.ambient.sources.Poller`` does.
+        """
+        ...
 
     async def aclose(self) -> None: ...
 
@@ -204,7 +210,7 @@ class LangfuseTelemetryAdapter:
             "fromStartTime": start_time.astimezone(UTC).isoformat(),
             "toStartTime": end_time.astimezone(UTC).isoformat(),
             "limit": limit,
-            "fields": "core,basic,metadata,model,prompt",
+            "fields": "core,basic,metadata,model,usage,prompt",
         }
         try:
             rows = await _fetch_rows(self._client, "/api/public/v2/observations", params, limit)
@@ -231,6 +237,15 @@ class LangfuseTelemetryAdapter:
                 ]:
                     if row.get(src_key) is not None:
                         attrs[dst_key] = row[src_key]
+                # Explicit span attributes win over the backend's derived columns.
+                for src_key, dst_key in [
+                    ("model", "gen_ai.request.model"),
+                    ("inputUsage", "gen_ai.usage.input_tokens"),
+                    ("outputUsage", "gen_ai.usage.output_tokens"),
+                    ("environment", "deployment.environment.name"),
+                ]:
+                    if row.get(src_key):
+                        attrs.setdefault(dst_key, row[src_key])
 
                 span = NormalizedSpan(
                     trace_id=trace_id,
