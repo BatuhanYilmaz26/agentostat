@@ -10,6 +10,7 @@ Build the first public release around **turning one observed failure into a port
 
 ## Implemented boundaries
 
+- The [ambient agent](ambient.md) is a separate process with one SQLite state file. It accepts OTLP or polls a trace store, reduces spans to facts, runs deterministic detectors and groups findings into incidents. Its only write access is to operator-listed files, through a check on staged copies, a policy decision and a rollback comparison. It is outside the request path and holds no provider credentials unless the optional model review is configured.
 - The [offline gate](../examples/acceptance.py) produces replay and comparison artifacts without provider access. The replay engine checks builds, tool receipts, citations, [synthetic invoices and delegated scope](evaluation.md#invoice-and-delegation-replay). The evaluation dependencies remain in the checkout. The wheel has one optional server extra.
 - The [replay service](server.md) authenticates a short-lived access token and checks the requested partition against mounted operator policy. The separate review service stores outcomes and nine evidence-linked marks per reviewer in PostgreSQL. Append-only release receipts bind a proposed change, baseline and evaluation. Only a host can execute a change.
 - The [reporting consumer](../src/quality_engine/projection.py) applies paged changes, deduplicates redelivery and carries erasure into a second store. A [notification queue](server.md#private-review-notifications) requires a recent complete projection and a scoped reviewer. The host still owns transcript access, export completeness and deletion at every other sink.
@@ -21,6 +22,7 @@ Build the first public release around **turning one observed failure into a port
 | --- | --- | --- | --- |
 | Local replay | Bounded JSONL, policy and fixture state | Per-case evidence, exit status, JSON and JUnit | No network, provider key, database or production write capability |
 | Passive observation | Redacted OTLP export or read-only trace source | Triage queue, verified incidents and candidate regression cases | Read scope per tenant and project. Separate audited permission to resolve sensitive evidence |
+| Ambient agent | OTLP spans or a trace store, plus an operator file listing editable targets | Incidents, tested changes, approvals, rollbacks and a hash-chained log | Loopback listener, local state, write access to listed files only |
 | Inline decisions | Authenticated host, typed request, configured policy | Route, review, block, escalate or allow decision | Host retains final authority and checks the resource again before writing |
 | Managed evaluation | Versioned suite, isolated runner and approved model budgets | Signed comparison, approval history and rollback reference | Customer worker can keep raw content inside its network. Central service can receive aggregates only |
 
@@ -58,7 +60,7 @@ flowchart TB
     Report --> Human["Reviewer and existing release pipeline"]
 ```
 
-There is no network path from replay tools to production mutation endpoints. The approval service can submit a candidate to a release workflow. Only the host's release identity may deploy it.
+There is no network path from replay tools to production mutation endpoints. The approval service can submit a candidate to a release workflow. Only the host's release identity may deploy it. The ambient agent is the one component that changes files, and only those its operator lists.
 
 ## Workloads and evidence
 

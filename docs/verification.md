@@ -282,3 +282,19 @@ The [calibration tests](../tests/unit/test_evaluation.py) check exact zero and o
 ## Four retrieval methods
 
 The [retrieval comparison](../examples/evaluate.py) logged rankings against snapshot `sha256:90aff80b0460549014dd66a83ed66ee8794519103c5188f986cf3366e7697d73` covering the ordered policy corpus and all 15 labeled queries. The [results](../README.md#compare-four-retrieval-methods) include false positives. Gold-context citation copied the expected IDs on 15/15 by construction. The [test](../tests/unit/test_phase5_host_apps.py) verifies the same snapshot, four active sources, top-two budget and exclusion of superseded documents. Only lexical and hybrid retrieval gate the walkthrough. These are development cases with fixed synthetic labels. No learned vector model, neural reranker, production search ACL or independent accuracy estimate is involved.
+
+## Ambient agent
+
+Checked on 26 December 2026 on Windows with Python 3.14.0. All traffic was synthetic and no model was called.
+
+- **Loop.** [Agent tests](../tests/unit/test_ambient_agent.py) apply a bounded change, confirm it from later runs, undo a harmful one and never propose it again. They also cover a failing check, a check that never loads the file, an expired or stale approval, a human edit after the change, a crash during a write, an edited decision log and a model that quotes text absent from the run.
+- **Detection.** [Detector tests](../tests/unit/test_ambient_detect.py) pair each problem with a healthy run that must stay silent, across OpenTelemetry GenAI, OpenInference, OpenLLMetry and Langfuse attribute names. The rate comparison matches hand-computed exact values.
+- **Access.** [Server tests](../tests/unit/test_ambient_server.py) reject foreign hosts, missing sessions, forged forms, wrong digests, oversized or expanding bodies and an ingest token used on the console. Script tags in trace names are escaped.
+- **Real processes.** A separate program exported OTLP over HTTP to a running `watch`. A prompt change approved in the browser reached the file, was confirmed after 100 later runs without recurrence, and was then undone from the console.
+- **Example service.** The [policy retrieval service](../tests/unit/test_phase5_host_apps.py) in this repository was observed without changes to its request handling. The agent reported a simulated gate outage and stayed silent on a correct refusal.
+- **Third-party instrumentation.** Traces from PydanticAI 2.80.0 with its own OpenTelemetry output revealed a repeated call, a failed tool and a cut-off answer. None of the prompt, argument or result text reached the state file.
+- **Trace store.** An [integration test](../tests/integration/test_local_stack.py) sent runs through the local collector into Phoenix and found the incident by polling. Langfuse polling has mocked HTTP tests only.
+
+256 offline tests, 15 container integration tests and three load checks passed, with strict type checks for Python 3.12 and 3.14. The full runtime ran on 3.14 only.
+
+Not established: detection accuracy on real traffic, usefulness of the built-in prompt edits, quality of model review with a real model, behaviour with a production application, and throughput. The before and after comparison is observational.

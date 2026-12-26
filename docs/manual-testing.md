@@ -2,6 +2,18 @@
 
 This guide walks through every locally verifiable capability in Agentostat without paid credentials or cloud accounts. Run all commands from the repository root.
 
+## 0. Ambient agent
+
+Play the three stories, then look at the files the demo changed in the folder it prints.
+
+```powershell
+uv run --offline --no-sync agentostat demo
+```
+
+Expected: exit `0`. The output limit rises without a person, the prompt edit is applied after an approval, a harmful change is undone, and the last line reports an intact decision log.
+
+To try it live, follow [watch your own application](ambient.md#watch-your-own-application). Send a few runs that contain a problem, open the console link and check that the incident, its evidence and the proposed diff match what you sent.
+
 ## 1. Zero-dependency build-evidence check (Python 3.12+)
 
 Uses only the Python standard library to demonstrate a false build-success claim, revision mismatch, and truncated run handling:

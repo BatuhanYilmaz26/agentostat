@@ -4,6 +4,19 @@
 
 The repository is available under [MIT](LICENSE). No package index publication is implied. See the [verification ledger](docs/verification.md) for what has run.
 
+### Ambient agent
+
+- Added [`agentostat watch`](docs/ambient.md): an OTLP receiver and Phoenix/Langfuse poller that finds problems, groups them into incidents, tests bounded fixes with the host's own check, applies them or waits for approval, and undoes changes that make failures more frequent. `demo`, `init`, `scan`, `status`, `show`, `approve`, `decline`, `rollback` and `ignore` complete the command line.
+- Added the `agentostat` import package with `Observer` for applications without tracing and `config_path` for files the agent may stage.
+- Changes are limited to operator-listed targets. `auto_apply` is off by default, and text changes always need a person.
+
+### Fixes
+
+- Spans that carry conversation or tenant only on the root are now grouped with their trace. Previously one run could split into several sessions and be reported as incomplete.
+- The Langfuse adapter now requests and maps model, token usage and environment. These fields were silently missing.
+- `replay`, `compare` and `import-otel` name the line, field and reason of an input error. Exit codes are unchanged.
+- Policy retrieval spans report the number of documents without content capture.
+
 ### Migration notes for source users
 
 - Build [diagnosis snapshots](docs/api-reference.md#diagnosis-evidence) with the deployment partition and approved trace/span pairs. Pass the original failure, fresh rerun and a matching harvest receipt to `IncidentTracker.verify_diagnosis`. A digest by itself no longer verifies reproduction.

@@ -1,22 +1,75 @@
 # Agentostat
 
-[Delivery plan and framework qualification](docs/delivery.md) · [AWS, Google Cloud and Azure sandbox setup](docs/cloud-sandbox.md)
+**An ambient quality agent for LLM applications. It watches the traces your app already emits, finds problems, tests a fix with your own checks, and applies it or asks you first.**
 
-**Check what an AI agent actually did, from build results to tool calls and retrieved evidence.**
+```mermaid
+flowchart LR
+    A[Your LLM app] -->|OpenTelemetry| D[Detect]
+    D --> I[Incident]
+    I --> F[Propose a bounded fix]
+    F --> C[Run your check on a staged copy]
+    C -->|allowed by your policy| P[Apply]
+    C -->|anything else| H[Ask a person]
+    H -->|approved| P
+    P --> M[Compare failure rates]
+    M -->|better| K[Keep]
+    M -->|worse| U[Undo]
+```
 
-A coding agent reports a successful build. A refund workflow retries a payment. A policy assistant cites a document that says nothing about the question. Agentostat checks these outcomes against runner receipts, tool state and retrieved evidence.
+It runs beside the application, never in the request path. It works with any framework or model that exports OpenTelemetry GenAI, OpenInference or OpenLLMetry spans, and it can poll Phoenix or Langfuse. Detection uses deterministic rules and needs no model or API key.
 
-| Example | What you can test locally | Requirements |
+## Quickstart
+
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and a checkout of this repository.
+
+```powershell
+uv sync --locked
+```
+
+Watch it find, fix and undo problems in a simulated application:
+
+```powershell
+uv run --no-sync agentostat demo
+```
+
+Then watch your own application. `init` writes a commented configuration file and `watch` prints a console link.
+
+```powershell
+uv run --no-sync agentostat init
+```
+
+```powershell
+uv run --no-sync agentostat watch
+```
+
+```powershell
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4319"
+```
+
+No tracing yet? `from agentostat import Observer` records runs, searches, model calls and tools in a few lines. The [ambient agent guide](docs/ambient.md) covers both paths, every setting and how to write your own detector.
+
+## What it does and does not do
+
+- **Finds** failed and repeated tool calls, answers given after an empty search, cut-off or blocked output, slow or expensive runs, tools that ran without approval, failed evaluations, and versions that fail more often than the one before. You can add rules in plain Python.
+- **Fixes** only the values and prompts you list, within the limits you set. Automatic changes are off by default. Prompt edits, model suggestions and untested changes always wait for a person.
+- **Checks its own work** by comparing real failure rates before and after, and undoes a change that made things worse.
+- **Keeps content out.** Prompts, answers and tool arguments are dropped on arrival unless you turn capture on.
+- **Does not** notice a fluent wrong answer unless an evaluator score, user rating or the optional model review points to it. It never edits code or permissions.
+
+The name comes from *allostasis*, achieving stability through change. This is a pre-release tested with synthetic data. It has not run against a production application, and no package is published yet. See [what has been verified](docs/verification.md).
+
+## What else is in the box
+
+The ambient agent sits on a set of tools that also work alone.
+
+| Part | Use it to | Start here |
 | --- | --- | --- |
-| [Coding agent](docs/contracts/README.md) | Catch a false success claim or a build on the wrong revision | Python 3.12+ |
-| [Policy retrieval](examples/evaluate.py) | Compare four ranking methods and inspect plausible but insufficient matches | Python, uv and the retrieval dependency group |
-| [Refund workflow](tests/integration/test_local_stack.py) | Resume approval on a replacement worker during a simulated gateway outage | Both host dependency groups, development tools and Docker |
+| Evidence replay | Turn one failure into a regression test and block it in CI | [Replay your own cases](#replay-your-own-synthetic-cases) |
+| Review and evaluation | Sample runs for people, measure agreement, calibrate judges | [Evaluation protocol](docs/evaluation.md) |
+| Decision sidecar | Gate routing, tools and retrieval inside the request | [How the examples work](#how-the-examples-work) |
+| Private services | Authenticated multi-reviewer approval on PostgreSQL | [Private services](docs/server.md) |
 
-The name comes from *allostasis*, achieving stability through change. This pre-release includes an offline CLI and optional private services. The examples use synthetic data. Hosted acceptance is still open.
-
-For network use, follow the [private service guide](docs/server.md).
-
-## Test the project
+## Test the replay tools
 
 Run the [offline acceptance walkthrough](examples/acceptance.py) from a checkout with the locked development environment. The command creates a new run under artifacts. It does not start Docker, contact a provider or modify an existing report.
 
@@ -28,6 +81,7 @@ Open the printed folder. Start with comparison.md to see a superseded citation f
 
 | If you want to test | Use |
 | --- | --- |
+| Ambient agent setup, detectors and policy | [Ambient agent guide](docs/ambient.md) |
 | Complete step-by-step manual walkthrough | [Manual testing guide](docs/manual-testing.md) |
 | CLI subcommands, Python modules and HTTP routes | [API and CLI reference](docs/api-reference.md) |
 | Read-only MCP replay with scoped access tokens | [MCP resource](docs/api-reference.md#mcp-replay-resource) |
@@ -49,7 +103,7 @@ Open the printed folder under `artifacts`. The [example](examples/draft_review.p
 
 For durable local processing, the [Temporal example](examples/quality_jobs.py) offers bounded review, sandbox synthesis and comparison activities with per-partition input directories. The [integration test](tests/integration/test_quality_jobs.py) starts a worker, runs one job and replays its history. [Scheduling](docs/schedules.md) is opt-in. The example uses synthetic records and a local SQLite result store.
 
-## Try a coding-agent failure in seconds
+## Catch a false build claim
 
 From a checkout with Python 3.12 or newer, run the [standalone evidence check](docs/contracts/README.md). It uses only the standard library.
 
@@ -194,12 +248,14 @@ Live inference requires provider credentials corresponding to [the routing confi
 
 The demo trusts host-supplied identity and approval data. The MCP ledger lasts for the server process. The separate [recovery example](examples/durable_sandbox.py) persists synthetic effects across restarts. Keep the services on loopback. Content capture defaults off, and the collector masks selected patterns. No hosted model accuracy, calibration, cost or latency target has been established.
 
-The replay CLI produces JSON and JUnit reports and Markdown comparisons. Hosted provider acceptance, authenticated production writes, managed continuous review and model-driven candidate search remain planned.
+The replay CLI produces JSON and JUnit reports and Markdown comparisons. Hosted provider acceptance, authenticated production writes and a multi-user ambient console remain planned.
 
 | To explore | Start here |
 | --- | --- |
 | What has actually run | [Verification ledger](docs/verification.md) |
 | Workloads, event format and provider boundaries | [Architecture](docs/architecture.md) |
+| Delivery plan and framework qualification | [Delivery plan](docs/delivery.md) |
+| AWS, Google Cloud and Azure sandbox setup | [Cloud sandbox](docs/cloud-sandbox.md) |
 | Direct Amazon Bedrock path and other proposed adapters | [Enterprise integrations](docs/enterprise-integrations.md) |
 | Authorization, crash recovery and data isolation | [Production design](docs/production.md) |
 | Evaluation, calibration and candidate selection | [Evaluation protocol](docs/evaluation.md) |

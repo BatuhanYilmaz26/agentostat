@@ -1,10 +1,28 @@
 # Agentostat API and CLI reference
 
-Distribution name: `agentostat` · Import package: `quality_engine` · License: [MIT](../LICENSE).
+Distribution name: `agentostat`. Application code imports `agentostat` (`Observer`, `config_path`, `Finding`, `Run`, `Step`, `Kind`, `Severity`, `Limits`). The tools below live in `quality_engine`. License: [MIT](../LICENSE).
 
 ## CLI (`agentostat` / `python -m quality_engine.replay.cli`)
 
-All commands run strictly offline with deterministic exit codes: `0` (pass), `1` (blocked regression or required inconclusive check), `2` (invalid input or I/O error).
+Exit codes are `0` (pass), `1` (blocked regression, required inconclusive check or a finding at the chosen severity) and `2` (invalid input or I/O error). Errors name the line and field on stderr without repeating the rejected value. Every command runs offline except `watch`, which contacts only the services you configure.
+
+### Ambient commands
+
+See the [ambient agent guide](ambient.md).
+
+| Subcommand | Purpose | Key flags |
+| --- | --- | --- |
+| `demo` | Play three find-and-fix stories in a simulated application | `--output` |
+| `init [path]` | Write a commented `agentostat.toml`, never overwriting | none |
+| `watch` | Receive or poll traces, act on problems, serve the console | `--config`, `--host`, `--port`, `--interval`, `--once` |
+| `scan <export.json>` | Check one OTLP JSON export for CI | `--fail-on`, `--json`, `--config` |
+| `status`, `show <id>` | List open work, or show one incident or change with its diff | `--config` |
+| `approve <id>` | Apply a change after reviewing its diff | `--digest`, `--reviewer`, `--config` |
+| `decline`, `rollback`, `ignore <id>` | Reject a change, undo one, or silence an incident | `--reviewer`, `--config` |
+
+`watch` serves `POST /v1/traces` (OTLP/HTTP, protobuf or JSON, optional gzip, 8 MiB compressed), `GET /healthz` and the console.
+
+### Replay commands
 
 | Subcommand | Purpose | Key flags |
 | --- | --- | --- |
@@ -21,6 +39,7 @@ Pair an export with the response from the same request. The importer cannot auth
 | Module | Primary entry points | Scope and boundaries |
 | --- | --- | --- |
 | `quality_engine.schemas.replay` | `RunScope`, `RevisionSet`, `ReplayEvent`, `ReplayEnvelope`, `CheckResult`, `SuiteManifest`, `parse_replay_line`, `export_replay_json_schema` | Strict Pydantic v2 wire contracts; rejects extra keys, duplicate JSON keys, coercion, and non-finite numbers. |
+| `quality_engine.ambient` | `agent.Agent`, `store.Store`, `config.load_config`, `detectors.inspect`, `server.create_ambient_app` | The loop behind `agentostat watch`. Internal modules, subject to change before 1.0. |
 | `quality_engine.replay` | `load_replay_suite`, `run_replay_suite`, `compare_reports`, `import_otel`, `import_otel_with_report`, `canonical_digest` | Pure offline replay, comparison, JUnit/Markdown reporters, and OTLP `partialSuccess` import diagnostics. |
 | `quality_engine.evaluation` | `Goal`, `Transfer`, `EvidenceCase`, `freeze`, `Label`, `calibrate`, `calibration_report`, `safety_upper_bound`, `cohens_kappa`, `paired_family_bootstrap`, `select_thresholds` | Development sandbox, partition contamination checks, temperature scaling, reliability bins, exact binomial bounds, and bootstrap CIs. |
 | `quality_engine.synthesis` | `search`, `CorpusDocument`, `synthesize_rag_suite` | Bounded parallel transfer counterfactual search and evidence-first four-stratum RAG suite synthesis. |
