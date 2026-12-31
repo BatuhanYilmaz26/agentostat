@@ -73,13 +73,14 @@ It works in synchronous and asynchronous code. Exceptions pass through unchanged
 | `truncated_output`, `blocked_output` | The model hit its output limit or was stopped by a filter | medium |
 | `slow_operation`, `token_budget` | A step or run went over its limit | medium |
 | `evaluation_failed` | An evaluator or user rating attached to the trace failed | high |
+| `evaluation_unavailable` | An evaluator reported an error or no result, so the run was not judged | low |
 | `evidence_check` | A recorded [replay event](api-reference.md#incident-evidence) contradicts the agent's claim | varies |
 | `revision_regression` | A new version fails significantly more often than the previous one | high |
 | `telemetry_gap` | Spans are missing, so a clean result would be unreliable | low |
 
 Findings with the same service, environment, detector, subject and cause form one incident. A resolved incident reopens if the problem returns.
 
-These rules see only what the trace contains. A fluent wrong answer with no failed evaluation looks healthy to them. Attach evaluator scores with `gen_ai.evaluation.result` events, or turn on the optional model review below.
+These rules see only what the trace contains. A fluent wrong answer with no failed evaluation looks healthy to them. Attach [evaluator scores](#use-scores-from-other-evaluators), or turn on the optional model review below.
 
 To add a rule, write a function and list it as `detectors = ["my_checks:large_refund"]`. Modules in the folder of `agentostat.toml` can be imported.
 
@@ -102,6 +103,77 @@ def large_refund(run: Run, limits: Limits) -> list[Finding]:
 ```
 
 Rules of your own can be opened as incidents and routed to a target exactly like the built-in ones. Turn a built-in off with its function name, for example `disabled = ["budgets"]`. The names are `operation_failed`, `tool_loop`, `empty_retrieval`, `model_output`, `budgets`, `unapproved_action`, `evaluation_failed`, `evidence_check` and `telemetry_gap`.
+
+## Use scores from other evaluators
+
+RAGAS, DeepEval, Pydantic Evals, your own checks and human ratings can all feed the agent. None of them is a dependency of Agentostat. The agent reads the OpenTelemetry [`gen_ai.evaluation.result`](https://github.com/open-telemetry/semantic-conventions-genai) event in two forms:
+
+- **While the answer is produced**, as an event on a span. `Observer.evaluation()` does this.
+- **Later, from another process**, as a log record sent to `/v1/logs` with the trace ID and span ID of the answer. The run is then judged again with the new score. Its start time, duration, service and version stay those of your application.
+
+Decide what counts as a failure in `agentostat.toml`. A limit applies to the number and outranks the evaluator's own label. Without a limit, or without a number, a label such as `fail` or `hallucinated` counts.
+
+```toml
+[limits]
+evaluations = { faithfulness = 0.7 }        # lowest acceptable score
+evaluation_maximums = { toxicity = 0.2 }    # highest acceptable score
+```
+
+The [sender example](../examples/external_scores.py) covers the second form. It takes a JSON list:
+
+```json
+[
+  {
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "00f067aa0ba902b7",
+    "at": 1798700000000000000,
+    "name": "faithfulness",
+    "score": 0.42
+  }
+]
+```
+
+```powershell
+uv run --offline --no-sync python -m examples.external_scores scores.json
+```
+
+Install the framework in its own environment, not in this one. RAGAS and DeepEval need other versions of packages that Agentostat pins. These calls were tested with RAGAS 0.4.4, DeepEval 4.3.7 and a local model:
+
+```python
+# RAGAS. Set RAGAS_DO_NOT_TRACK=true to turn its telemetry off.
+from openai import AsyncOpenAI
+from ragas.llms import llm_factory
+from ragas.metrics.collections import Faithfulness
+
+llm = llm_factory("my-judge", client=AsyncOpenAI(base_url="http://127.0.0.1:11434/v1", api_key="local"))
+result = await Faithfulness(llm=llm).ascore(
+    user_input=question, response=answer, retrieved_contexts=documents
+)
+score = result.value
+```
+
+```python
+# DeepEval. Set DEEPEVAL_TELEMETRY_OPT_OUT=1 to turn its telemetry off.
+from deepeval.metrics import ConversationCompletenessMetric
+from deepeval.models import LocalModel
+from deepeval.test_case import ConversationalTestCase, Turn
+
+model = LocalModel(model="my-judge", base_url="http://127.0.0.1:11434/v1", api_key="local")
+metric = ConversationCompletenessMetric(model=model)
+metric.measure(ConversationalTestCase(turns=[Turn(role=r, content=text) for r, text in chat]))
+score = metric.score
+```
+
+With Pydantic Evals, read `case.scores[name].value` or `case.assertions[name].value` from the report.
+
+- Use RAGAS 0.4.4 or later. A fresh install of 0.4.3 fails on import, and 0.4.4 also [fixes a security vulnerability](https://github.com/vibrantlabsai/ragas/releases/tag/v0.4.4).
+- RAGAS returns `NaN` when it finds nothing to check. The sender refuses such a file. Send `"error": "no_claims"` for that row instead.
+- If the evaluator itself fails, send `error` with a short type such as `timeout` instead of a score. The gap then shows up and does not count as a pass.
+- Keep `at` unchanged when you retry. The same event is stored once.
+- An event without a name, trace ID or time is rejected and counted in the OTLP response. Other log records are accepted and discarded. The explanation text is dropped because it often quotes users.
+- The convention is still marked as in development, so names may change. Phoenix and Langfuse polling does not read scores stored in those tools. Send them as events.
+
+A score is only as good as the judge behind it. [Check the judge](evaluation.md#check-the-judge) before you let its result decide anything.
 
 ## What it may change
 
@@ -212,11 +284,13 @@ propose = true
 max_calls_per_day = 50
 ```
 
-The key is read from `LITELLM_API_KEY` or the variable in `api_key_env`. A model finding is dropped unless it quotes the run word for word, and an edit is dropped unless it matches the file exactly once. Neither can be applied without a person. This path is tested with simulated responses only. Its accuracy on real traffic has not been measured.
+The key is read from `LITELLM_API_KEY` or the variable in `api_key_env`. When a run names its conversation (`gen_ai.conversation.id`, `session.id` or `Observer.run(conversation=...)`), the review also receives up to ten earlier turns, so it can notice a forgotten detail or a contradiction. Turns are matched by conversation, service, environment and tenant. Set `tenant.id` on your spans if two customers could ever share a conversation ID. If a run names several tenants, no history is sent. The same content is reviewed once, even if a score arrives later.
+
+A model finding is dropped unless it quotes the current run word for word, and an edit is dropped unless it matches the file exactly once. Neither can be applied without a person. This path is tested with simulated responses only. Its accuracy on real traffic has not been measured.
 
 ## Data and access
 
-- Without `capture_content` the agent stores names, times, counts, finish reasons and digests. Prompts, answers, tool arguments and results are dropped on arrival. With it, that text is stored in the state file and sent to the configured model.
+- Without `capture_content` the agent stores names, times, counts, finish reasons and digests. Prompts, answers, tool arguments and results are dropped on arrival. With it, that text is stored in the state file and sent to the configured model, including earlier turns of the same conversation. Tenant IDs are stored as a keyed digest.
 - State is one SQLite file, `.agentostat/state.sqlite3`, in a folder that ignores itself in Git. Run facts are deleted after `retention_days`. Incidents, changes and the decision log stay.
 - Decisions form a hash chain, so an edited or removed entry in the middle is detectable. Someone who can rewrite the whole file can rebuild the chain.
 - `watch` listens on loopback. Any local program can then send traces, and names in them are treated as untrusted. To listen on another address, set `AGENTOSTAT_INGEST_TOKEN`, have exporters send it as a bearer token, and put TLS in front. That token cannot open the console.
@@ -231,7 +305,7 @@ Every setting has a default. An unknown key is an error, so a typo cannot silent
 | --- | --- |
 | top level | `state`, `detectors = []`, `disabled = []` |
 | `[source]` | `kind = "otlp"`, `project = "default"`, `lookback_minutes = 10`, `settle_seconds = 5`, `capture_content = false`, `retention_days = 7` |
-| `[limits]` | `identical_tool_calls = 3`, `same_tool_calls = 15`, `run_seconds = 120`, `model_seconds = 60`, `tool_seconds = 30`, `retrieval_seconds = 10`, `run_tokens = 200000`, `evaluations = {}` (minimum score per evaluator) |
+| `[limits]` | `identical_tool_calls = 3`, `same_tool_calls = 15`, `run_seconds = 120`, `model_seconds = 60`, `tool_seconds = 30`, `retrieval_seconds = 10`, `run_tokens = 200000`, `evaluations = {}` (minimum score per evaluator), `evaluation_maximums = {}` |
 | `[policy]` | `auto_apply = false`, `min_severity = "medium"`, `min_occurrences = 2`, `max_auto_changes_per_day = 3`, `approval_hours = 72`, `monitor_runs = 20`, `auto_rollback = true` |
 | `[verify]` | `command`, `timeout_seconds = 300` |
 | `[reload]` | `command`, `timeout_seconds = 60` |

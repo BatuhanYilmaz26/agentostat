@@ -1,5 +1,16 @@
 # Verification ledger
 
+## 31 December 2026 · conversations, judges and external scores
+
+Local offline checks passed 306 tests and three subtests with ten stack and load checks skipped. Strict mypy passed for Python 3.12 and 3.14.
+
+| Area | Executed evidence | Still needs independent evidence |
+| --- | --- | --- |
+| Conversations | [Tests](../tests/unit/test_conversation.py) ran a scripted user against a synthetic agent. Four planted defects failed the expected check: asking again, a duplicate effect, an ignored second request and an endless loop | A real chatbot, real customer language and languages written without spaces |
+| Semantic judge | `LLMJudge` ran on 29 constructed decisions through an offline stand-in that only compares numbers. The audit rejected it: one of four ungrounded answers caught, no other defect caught. With a local Gemma model (`gemma4:e2b-it-qat`, one run) the same path caught nine of 11 defects with one false alarm in 18 clean decisions, and was also rejected | Two human reviewers, repeated runs and at least 29 independent families per class and criterion |
+| External scores | A separate process sent four results to a running watcher with the OpenTelemetry HTTP exporter, twice. Each was stored once and reached the judged run. RAGAS 0.4.4 and DeepEval 4.3.7, installed in separate environments, then scored synthetic answers and conversations with the same Gemma model. All eight scores reached the right runs. RAGAS gave the correct answer 0.75 and the wrong one 0.5. DeepEval faithfulness gave both 0.5 and knowledge retention gave both its cases 0.5, so this model could not separate them there | Larger models, real conversations, other metrics and later versions |
+| Review with history | [Tests](../tests/unit/test_ambient_scores.py) with simulated replies checked tenant, service and conversation separation, prompt size and late scores | Accuracy of a real reviewer model |
+
 ## 23 December 2026 · recovery and release candidate
 
 At [88472af](https://github.com/BatuhanYilmaz26/agentostat/commit/88472af), [hosted CI](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/51288753409) and [evidence contracts](https://github.com/BatuhanYilmaz26/agentostat/actions/runs/51288753488) passed. Local offline checks passed 179 tests and three subtests with nine stack checks skipped. The [isolated Docker run](manual-testing.md#6-optional-local-docker-integration-stack) passed 188 tests and three subtests with the stack enabled. The three burst checks ran separately and passed. An OpenTelemetry deprecation warning remains. Python OTLP and the TypeScript producer under Node 26.15.0 reported the same passing tool receipt with three evidence IDs and unknown cost.

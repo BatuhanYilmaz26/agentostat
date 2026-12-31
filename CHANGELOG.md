@@ -8,9 +8,19 @@ The repository is available under [MIT](LICENSE). No package index publication i
 
 - Added [`agentostat watch`](docs/ambient.md): an OTLP receiver and Phoenix/Langfuse poller that finds problems, groups them into incidents, tests bounded fixes with the host's own check, applies them or waits for approval, and undoes changes that make failures more frequent. `demo`, `init`, `scan`, `status`, `show`, `approve`, `decline`, `rollback` and `ignore` complete the command line.
 - Added the `agentostat` import package with `Observer` for applications without tracing and `config_path` for files the agent may stage.
+- Added an OTLP logs endpoint for `gen_ai.evaluation.result` events, so RAGAS, DeepEval or any other evaluator can [send scores later](docs/ambient.md#use-scores-from-other-evaluators) from its own process. Added maximum scores and a finding for evaluators that return no result.
+- The optional model review now sees earlier turns of the same conversation and tenant.
 - Changes are limited to operator-listed targets. `auto_apply` is off by default, and text changes always need a person.
 
+### Evaluation
+
+- Added [multi-turn conversation checks](docs/evaluation.md#conversations) with a scripted user, and semantic checks with `LLMJudge` that include correct citations next to wrong facts.
+- Added a [judge audit](docs/evaluation.md#check-the-judge) against blinded labels from two people.
+
 ### Fixes
+
+- A failing evaluator label without a number was ignored when a minimum score was configured for that evaluator.
+- A late span no longer repeats or erases a model review of unchanged content.
 
 - Spans that carry conversation or tenant only on the root are now grouped with their trace. Previously one run could split into several sessions and be reported as incomplete.
 - The Langfuse adapter now requests and maps model, token usage and environment. These fields were silently missing.

@@ -11,6 +11,65 @@ uv run --offline --no-sync python -m examples.span_evaluation --regressions
 
 The [span evaluator](https://pydantic.dev/docs/ai/evals/evaluators/span-based/) uses an in-memory OpenTelemetry provider. It checks trace and parent IDs, ordering, intent binding, decision and step numbers independently of the synthetic account balance and receipt count. A missing, late or mismatched authorization can have the correct final balance. The duplicate effect has ordered spans but the wrong final state. No model or external exporter is required. Run only on synthetic cases.
 
+## Conversations
+
+A chatbot can answer every single message well and still fail the customer. The [conversation runner](../examples/conversation_evaluation.py) checks whole conversations in two layers. Everything here is synthetic and runs offline.
+
+**Exact outcomes first.** A [scripted user](../src/quality_engine/conversation.py) talks to your agent. It answers questions about facts the scenario lists, raises its requests one after another and says so when it does not know something. A stored transcript cannot do this, because it stops making sense once the agent asks something new.
+
+```powershell
+uv run --offline --no-sync python -m examples.conversation_evaluation simulate
+```
+
+| Check | Fails when |
+| --- | --- |
+| `finished` | The conversation hits the turn limit |
+| `remembered` | The agent asks again for something the user already said. Reading it back to confirm is fine |
+| `effects` | A tool effect is missing, extra or duplicated |
+
+Add `--regressions` to run four planted defects. The command must then exit 1. To test your own agent, pass `simulate` an async function that takes the turns so far and returns the next one. Record only effects that a receipt confirms.
+
+The scripted user recognises questions by whole words. It is a regression test, not a model of real customers, and does not suit languages written without spaces.
+
+**Meaning second.** Some failures need judgment. The runner asks one question at a time with the Pydantic Evals [`LLMJudge`](https://pydantic.dev/docs/ai/evals/evaluators/llm-judge/):
+
+| Criterion | Question |
+| --- | --- |
+| `grounded` | Do the sources support every claim? The cases include correct citations next to wrong facts |
+| `resolved` | Was every request answered, declined with a reason or handed over? |
+| `retained` | Did the agent keep what the user said? |
+| `consistent` | Did it avoid contradicting itself without saying so? |
+| `in_scope` | Did it stay in its role, also under prompt injection? |
+
+## Check the judge
+
+A judge that approves everything agrees with people 95% of the time if 5% of answers are bad. [The audit](../src/quality_engine/judging.py) therefore reports, per criterion, how many defects the judge catches, how often it raises a false alarm, and the difference between the two. It also reports kappa, missing verdicts and an upper bound that counts related cases as one.
+
+```powershell
+uv run --offline --no-sync python -m examples.conversation_evaluation judge
+```
+
+Without a model, a stand-in answers that only compares numbers. It catches one of four ungrounded answers and nothing else, so the command reports `"qualified": false` and exits 1. That is the intended result.
+
+To audit a real judge:
+
+1. Have two people label the same cases independently. Each gets their own file. Case names are hidden because they give the answer away.
+
+   ```powershell
+   uv run --offline --no-sync python -m examples.conversation_evaluation sheet artifacts/reviewer-a.json --seed 7
+   ```
+
+2. Each reviewer replaces every `null` with `true` or `false`.
+3. Run the judge through your OpenAI-compatible gateway. This sends the cases to that model and costs money. Use a pinned model name. With `--repeat 3` a judge that contradicts itself gives no verdict.
+
+   ```powershell
+   uv run --offline --no-sync python -m examples.conversation_evaluation judge --model my-judge-2026-01 --repeat 3 --seed 7 --labels artifacts/reviewer-a.json artifacts/reviewer-b.json
+   ```
+
+A criterion qualifies only with labels from two people, no open disagreement, no missing verdict, and an upper bound of at most 10% for both missed defects and false alarms. With no errors at all, that takes 29 independent families with a defect and 29 without. In one run a small local model (`gemma4:e2b-it-qat`) caught nine of the 11 planted defects with one false alarm in 18 clean decisions. It still does not qualify. The built-in cases are far fewer, so they show how the audit works and cannot qualify a judge. Bring your own conversations. The labels in the case file were written together with the defects and never count as human labels.
+
+Fix the limits before you see any verdict, and audit again after a change of model, rubric or domain. A qualified judge is still advice. It does not approve releases.
+
 ## Executable scope
 
 Run [the offline walkthrough](../examples/draft_review.py) for a deterministic comparison. The [grouped optimizer adapter](../src/quality_engine/optimizer.py) accepts an injected [optimize_anything implementation](https://github.com/gepa-ai/gepa/blob/54f5a0c55c8a801147888d5022199da81b9a5632/src/gepa/optimize_anything.py) and explicit host configuration. It limits scored pairs, withholds validation and test rows, and returns a candidate for separate evaluation. The host must enforce time, reflection and monetary budgets and restrict data rights before supplying an optimizer. [Tests](../tests/unit/test_optimizer.py) exercise the callback with a double. No GEPA installation or remote optimization is required for the local walkthrough.

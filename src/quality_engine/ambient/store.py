@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from quality_engine.ambient.detectors import Finding
 from quality_engine.ambient.model import Run, Severity, Step, runs_from_steps
@@ -37,6 +37,11 @@ CREATE INDEX IF NOT EXISTS traces_pending ON traces(evaluated, updated);
 CREATE INDEX IF NOT EXISTS traces_started ON traces(service, environment, started);
 CREATE TABLE IF NOT EXISTS exposure(
     trace TEXT, subject TEXT, PRIMARY KEY(trace, subject)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS threads(
+    thread TEXT, trace TEXT, started REAL NOT NULL, PRIMARY KEY(thread, trace)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS threads_trace ON threads(trace);
+CREATE TABLE IF NOT EXISTS reviews(
+    trace TEXT PRIMARY KEY, digest TEXT NOT NULL, findings TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS incidents(
     id TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL, service TEXT NOT NULL,
     environment TEXT NOT NULL, detector TEXT NOT NULL, subject TEXT NOT NULL,
@@ -114,6 +119,9 @@ class Fix(BaseModel):
     applied: float | None = None
     decided_by: str | None = None
     outcome: str | None = None
+
+
+_FINDINGS = TypeAdapter(list[Finding])
 
 
 class Conflict(RuntimeError):
@@ -219,6 +227,11 @@ class Store:
             ).rowcount
             if not current:
                 return []  # More spans arrived while judging. The next pass sees the whole run.
+            db.execute("DELETE FROM threads WHERE trace=?", (run.trace_id,))
+            if run.thread:
+                db.execute(
+                    "INSERT INTO threads VALUES(?,?,?)", (run.thread, run.trace_id, run.started)
+                )
             db.execute("DELETE FROM exposure WHERE trace=?", (run.trace_id,))
             subjects = run.subjects | {f.subject for f in findings}
             db.executemany(
@@ -237,6 +250,32 @@ class Store:
                 if is_fresh:
                     fresh.append(identifier)
         return [self.incident(identifier) for identifier in fresh]
+
+    def earlier(self, run: Run, limit: int = 10) -> list[Run]:
+        """The judged runs that came before this one in the same conversation, oldest first."""
+        if run.thread is None:
+            return []
+        rows = self._query(
+            "SELECT trace FROM threads WHERE thread=? AND started<? AND trace!=? "
+            "ORDER BY started DESC LIMIT ?",
+            (run.thread, run.started, run.trace_id, limit),
+        )
+        steps = [step for row in reversed(rows) for step in self.steps(row["trace"])]
+        return runs_from_steps(steps)
+
+    def reviewed(self, trace: str, digest: str) -> list[Finding] | None:
+        """What the model said about exactly this content, if it was asked before."""
+        rows = self._query(
+            "SELECT findings FROM reviews WHERE trace=? AND digest=?", (trace, digest)
+        )
+        return _FINDINGS.validate_json(rows[0]["findings"]) if rows else None
+
+    def save_review(self, trace: str, digest: str, findings: list[Finding]) -> None:
+        with self.transaction(durable=False) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO reviews VALUES(?,?,?)",
+                (trace, digest, _FINDINGS.dump_json(findings).decode()),
+            )
 
     def _observe(
         self,
@@ -563,7 +602,7 @@ class Store:
         """Drop old span facts. Incidents, fixes and the audit chain stay."""
         cutoff = self.clock() - days * 86_400
         with self.transaction() as db:
-            for table in ("steps", "exposure", "occurrences"):
+            for table in ("steps", "exposure", "occurrences", "threads", "reviews"):
                 db.execute(
                     f"DELETE FROM {table} WHERE trace IN "
                     "(SELECT trace FROM traces WHERE updated<? AND evaluated IS NOT NULL)",

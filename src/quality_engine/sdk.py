@@ -168,12 +168,22 @@ class Observer:
             yield operation
 
     def evaluation(
-        self, name: str, *, score: float | None = None, label: str | None = None
+        self,
+        name: str,
+        *,
+        score: float | None = None,
+        label: str | None = None,
+        error: str | None = None,
     ) -> None:
-        """Attach an evaluator result or user feedback to the current span."""
+        """Attach an evaluator result or user feedback to the current span.
+
+        Pass ``error`` alone when the evaluator failed, so that the gap is visible.
+        """
         values: dict[str, Any] = {"gen_ai.evaluation.name": name}
         if score is not None:
             values["gen_ai.evaluation.score.value"] = score
         if label is not None:
             values["gen_ai.evaluation.score.label"] = label
+        if error is not None:
+            values["error.type"] = error
         get_current_span().add_event("gen_ai.evaluation.result", values)

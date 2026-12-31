@@ -22,7 +22,10 @@ from quality_engine.replay.otel_importer import (
 
 _TRUNCATED = {"length", "max_tokens", "max_output_tokens", "model_length", "incomplete"}
 _BLOCKED = {"content_filter", "content_filtered", "refusal", "safety", "recitation", "blocklist"}
-_FAILING = {"fail", "failed", "false", "incorrect", "unsafe", "ungrounded", "bad", "no"}
+_FAILING = {
+    *("fail", "failed", "false", "incorrect", "unsafe", "ungrounded", "bad", "no"),
+    *("hallucinated", "unfaithful", "unsupported", "not_relevant", "irrelevant", "toxic"),
+}
 _TRANSIENT = ("timeout", "429", "ratelimit", "rate_limit", "503", "502", "overloaded", "connection")
 
 
@@ -206,20 +209,45 @@ def evaluation_failed(run: Run, limits: Limits) -> Iterator[Finding]:
     """Act on scores the application already produces, such as groundedness or feedback."""
     for step in run.steps:
         for item in step.evaluations:
+            if not item.available:
+                # An evaluator outage is missing evidence, neither a pass nor a defect.
+                yield Finding(
+                    detector="evaluation_unavailable",
+                    severity=Severity.LOW,
+                    subject=f"evaluator:{item.name}",
+                    cause=item.error or "",
+                    title=f"{item.name} returned no result",
+                    layer="telemetry",
+                    span_id=step.span_id,
+                    source="evaluator",
+                    evidence={"error": item.error},
+                )
+                continue
             minimum = limits.evaluations.get(item.name)
+            maximum = limits.evaluation_maximums.get(item.name)
             low = minimum is not None and item.score is not None and item.score < minimum
-            if low or (minimum is None and item.label in _FAILING):
+            high = maximum is not None and item.score is not None and item.score > maximum
+            # The operator's limits outrank the evaluator's own label when both can apply.
+            judged = item.score is not None and (minimum is not None or maximum is not None)
+            if low or high or (not judged and item.label in _FAILING):
                 yield Finding(
                     detector="evaluation_failed",
                     severity=Severity.HIGH,
                     subject=f"evaluation:{item.name}",
                     title=f"{item.name} fell below its threshold"
                     if low
+                    else f"{item.name} rose above its limit"
+                    if high
                     else f"{item.name} was labelled {item.label}",
                     layer="prompt_instruction",
                     span_id=step.span_id,
                     source="evaluator",
-                    evidence={"score": item.score, "minimum": minimum, "label": item.label},
+                    evidence={
+                        "score": item.score,
+                        "minimum": minimum,
+                        "maximum": maximum,
+                        "label": item.label,
+                    },
                 )
 
 

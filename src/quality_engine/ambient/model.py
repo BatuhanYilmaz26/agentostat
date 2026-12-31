@@ -24,6 +24,7 @@ class Kind(StrEnum):
     TOOL = "tool"
     RETRIEVAL = "retrieval"
     AGENT = "agent"
+    EVALUATION = "evaluation"
     OTHER = "step"
 
 
@@ -57,6 +58,8 @@ _KINDS: dict[str, Kind] = {
     "agent": Kind.AGENT,
     "chain": Kind.AGENT,
     "workflow": Kind.AGENT,
+    "evaluator": Kind.EVALUATION,
+    "evaluation": Kind.EVALUATION,
     "task": Kind.OTHER,
 }
 _KIND_KEYS = (
@@ -94,6 +97,11 @@ class Evaluation(_Frozen):
     name: str
     label: str | None = None
     score: float | None = None
+    error: str | None = Field(default=None, description="Why the evaluator gave no result")
+
+    @property
+    def available(self) -> bool:
+        return self.score is not None or self.label is not None
 
 
 class Step(_Frozen):
@@ -111,6 +119,7 @@ class Step(_Frozen):
     environment: str | None = None
     revision: str | None = None
     conversation: str | None = None
+    tenant: str | None = Field(default=None, description="Keyed digest, never the value")
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -137,9 +146,20 @@ class Run(_Frozen):
     trace_id: str
     steps: tuple[Step, ...] = Field(min_length=1)
 
+    @cached_property
+    def work(self) -> tuple[Step, ...]:
+        """What the application did. A score can arrive hours later from another service."""
+        return tuple(s for s in self.steps if s.kind != Kind.EVALUATION) or self.steps
+
+    def _values(self, field: str) -> set[Any]:
+        for steps in (self.work, self.steps):
+            if values := {v for step in steps if (v := getattr(step, field)) is not None}:
+                return values
+        return set()
+
     def _only(self, field: str) -> str | None:
         """Return a value only when every step that reports it agrees."""
-        values = {value for step in self.steps if (value := getattr(step, field)) is not None}
+        values = self._values(field)
         return str(next(iter(values))) if len(values) == 1 else None
 
     @cached_property
@@ -157,6 +177,14 @@ class Run(_Frozen):
     @cached_property
     def conversation(self) -> str | None:
         return self._only("conversation")
+
+    @cached_property
+    def thread(self) -> str | None:
+        """Identifies one conversation of one tenant. None if that would have to be guessed."""
+        if self.conversation is None or len(self._values("tenant")) > 1:
+            return None
+        parts = [self._only("tenant"), self.service, self.environment, self.conversation]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     @cached_property
     def children(self) -> dict[str, list[Step]]:
@@ -188,12 +216,12 @@ class Run(_Frozen):
 
     @cached_property
     def started(self) -> float:
-        return min(step.start_ns for step in self.steps) / 1e9
+        return min(step.start_ns for step in self.work) / 1e9
 
     @cached_property
     def seconds(self) -> float:
-        first = min(step.start_ns for step in self.steps)
-        return max(0, max(step.end_ns for step in self.steps) - first) / 1e9
+        first = min(step.start_ns for step in self.work)
+        return max(0, max(step.end_ns for step in self.work) - first) / 1e9
 
     @cached_property
     def tokens(self) -> int:
@@ -210,7 +238,7 @@ class Run(_Frozen):
         return frozenset(
             {"run"}
             | {step.subject for step in self.steps}
-            | {f"evaluation:{e.name}" for step in self.steps for e in step.evaluations}
+            | {f"evaluation:{e.name}" for s in self.steps for e in s.evaluations if e.available}
         )
 
 
@@ -283,6 +311,7 @@ def _evaluations(attrs: Mapping[str, Any]) -> tuple[Evaluation, ...]:
                 "name": attrs["gen_ai.evaluation.name"],
                 "label": attrs.get("gen_ai.evaluation.score.label"),
                 "score": attrs.get("gen_ai.evaluation.score.value"),
+                "error": attrs.get("error.type"),
             }
         )
     result = []
@@ -300,6 +329,7 @@ def _evaluations(attrs: Mapping[str, Any]) -> tuple[Evaluation, ...]:
                 name=label(name, 80),
                 label=label(row["label"], 40).lower() if row.get("label") is not None else None,
                 score=number if number is None or abs(number) != float("inf") else None,
+                error=label(row["error"], 80) if row.get("error") else None,
             )
         )
     return tuple(result)
@@ -348,6 +378,7 @@ def distill(span: NormalizedSpan, *, secret: bytes, capture_content: bool = Fals
             if value is not None:
                 body = value if isinstance(value, str) else json.dumps(value, default=str)
                 content[name] = body[:MAX_CONTENT]
+    tenant = [attrs.get("tenant.id"), attrs.get("agentostat.project.id")]
     revision = _first(attrs, ("agent.revision", "gen_ai.agent.version", "service.version"))
     event = attrs.get("agentostat.event")
 
@@ -367,6 +398,11 @@ def distill(span: NormalizedSpan, *, secret: bytes, capture_content: bool = Fals
         environment=text(_first(attrs, ("deployment.environment.name", "deployment.environment"))),
         revision=text(revision),
         conversation=text(_first(attrs, _CONVERSATION)),
+        tenant=hmac.new(
+            secret, json.dumps(tenant, default=str).encode(), hashlib.sha256
+        ).hexdigest()
+        if any(tenant)
+        else None,
         model=text(model),
         input_tokens=_integer(
             _first(

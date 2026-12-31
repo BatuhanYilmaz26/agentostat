@@ -89,10 +89,12 @@ class Agent:
         self.store.prune(self.config.source.retention_days)
 
     async def _judge(self, report: Tick) -> None:
-        for run, updated in self.store.pending(self.config.source.settle_seconds):
+        pending = self.store.pending(self.config.source.settle_seconds)
+        # Turns of one conversation can arrive together. Each needs the ones before it.
+        for run, updated in sorted(pending, key=lambda item: item[0].started):
             findings = inspect(run, self.detectors, self.config.limits)
             if self.gateway and self.gateway.selected(run):
-                findings += await self.gateway.review(run)
+                findings += await self.gateway.review(run, self.store.earlier(run))
             for incident in self.store.record(run, findings, updated):
                 report.opened.append(incident.id)
                 self._notify("incident_opened", incident)

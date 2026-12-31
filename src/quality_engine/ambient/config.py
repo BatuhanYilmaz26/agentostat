@@ -59,6 +59,16 @@ class Limits(_Config):
     evaluations: dict[str, float] = Field(
         default_factory=dict, description="Minimum acceptable score per evaluator name"
     )
+    evaluation_maximums: dict[str, float] = Field(
+        default_factory=dict, description="Maximum acceptable score, for example for toxicity"
+    )
+
+    @model_validator(mode="after")
+    def check_ranges(self) -> Self:
+        for name, maximum in self.evaluation_maximums.items():
+            if self.evaluations.get(name, maximum) > maximum:
+                raise ValueError(f"No score can satisfy both limits for {name}")
+        return self
 
 
 class Policy(_Config):
@@ -216,6 +226,8 @@ settle_seconds = 5       # wait this long after the last span before judging a r
 [limits]
 run_seconds = 120
 run_tokens = 200000
+# evaluations = { faithfulness = 0.7 }          # lowest acceptable score
+# evaluation_maximums = { toxicity = 0.2 }      # highest acceptable score
 
 [policy]
 auto_apply = false       # true lets targets with mode = "auto" change without a human

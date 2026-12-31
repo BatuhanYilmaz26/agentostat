@@ -1,16 +1,19 @@
-"""Decode OTLP/HTTP trace exports (protobuf or JSON) into normalized spans."""
+"""Decode OTLP/HTTP trace and evaluation-event exports into normalized spans."""
 
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any, Literal
 
 from google.protobuf.message import DecodeError
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from quality_engine.telemetry.otel import NormalizedSpan
 
 MAX_SPANS = 20_000
+EVALUATION = "gen_ai.evaluation.result"
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _RESOURCE = {
     "service.name",
@@ -46,6 +49,16 @@ def _json_value(value: Any) -> Any:
     return next((value[k] for k in ("stringValue", "boolValue", "doubleValue") if k in value), None)
 
 
+def _evaluation(values: dict[str, Any]) -> dict[str, Any]:
+    """Keep the result. The explanation often quotes user text, so it is dropped."""
+    return {
+        "name": values.get("gen_ai.evaluation.name"),
+        "label": values.get("gen_ai.evaluation.score.label"),
+        "score": values.get("gen_ai.evaluation.score.value"),
+        "error": values.get("error.type"),
+    }
+
+
 def _span(
     resource: dict[str, Any],
     attributes: dict[str, Any],
@@ -69,14 +82,8 @@ def _span(
     for event, values in events:
         if event == "exception" and values.get("exception.type"):
             attrs.setdefault("exception.type", values["exception.type"])
-        elif event == "gen_ai.evaluation.result":
-            evaluations.append(
-                {
-                    "name": values.get("gen_ai.evaluation.name"),
-                    "label": values.get("gen_ai.evaluation.score.label"),
-                    "score": values.get("gen_ai.evaluation.score.value"),
-                }
-            )
+        elif event == EVALUATION:
+            evaluations.append(_evaluation(values))
     if evaluations:
         attrs["agentostat.evaluations"] = json.dumps(evaluations)
     status: Literal["ok", "error", "unset"] = (
@@ -163,6 +170,87 @@ def decode(raw: bytes, *, protobuf: bool) -> list[NormalizedSpan]:
     except (KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
         raise ValueError("Malformed OTLP export") from exc
     return result
+
+
+_Record = tuple[dict[str, Any], dict[str, Any], str, str, str, int]
+
+
+def _log_protobuf(raw: bytes) -> Iterator[_Record]:
+    try:
+        request = ExportLogsServiceRequest.FromString(raw)
+    except DecodeError as exc:
+        raise ValueError("Malformed OTLP protobuf") from exc
+    for group in request.resource_logs:
+        resource = {a.key: _pb_value(a.value) for a in group.resource.attributes}
+        for scope in group.scope_logs:
+            for item in scope.log_records:
+                yield (
+                    resource,
+                    {a.key: _pb_value(a.value) for a in item.attributes},
+                    item.event_name,
+                    item.trace_id.hex(),
+                    item.span_id.hex(),
+                    item.time_unix_nano or item.observed_time_unix_nano,
+                )
+
+
+def _log_json(raw: bytes) -> Iterator[_Record]:
+    for group in json.loads(raw)["resourceLogs"]:
+        resource = _attributes(group.get("resource") or {})
+        for scope in group.get("scopeLogs") or []:
+            for item in scope.get("logRecords") or []:
+                yield (
+                    resource,
+                    _attributes(item),
+                    str(item.get("eventName") or ""),
+                    str(item.get("traceId") or "").lower(),
+                    str(item.get("spanId") or "").lower(),
+                    int(item.get("timeUnixNano") or item.get("observedTimeUnixNano") or 0),
+                )
+
+
+def decode_logs(raw: bytes, *, protobuf: bool) -> tuple[list[NormalizedSpan], int]:
+    """Turn evaluation events into child spans of what they judged. Other logs are discarded.
+
+    Also returns how many evaluation events could not be placed, because a score without a trace,
+    a name or a time cannot be attributed to a run.
+    """
+    spans: list[NormalizedSpan] = []
+    rejected = 0
+    try:
+        for resource, values, event, trace, span, at in (
+            _log_protobuf(raw) if protobuf else _log_json(raw)
+        ):
+            if (event or values.get("event.name")) != EVALUATION:
+                continue
+            name = values.get("gen_ai.evaluation.name")
+            if not name or not at or not trace.strip("0"):
+                rejected += 1
+                continue
+            parent = span if span.strip("0") else ""
+            # Derived from the event, so an exporter's retry does not count twice.
+            seed = json.dumps([trace, parent, str(name), at]).encode()
+            attributes = {k: v for k, v in values.items() if k == "gen_ai.conversation.id"}
+            attributes["gen_ai.operation.name"] = "evaluation"
+            spans.append(
+                _span(
+                    resource,
+                    attributes,
+                    [(EVALUATION, values)],
+                    trace=trace,
+                    span=hashlib.sha256(seed).hexdigest()[:16],
+                    parent=parent,
+                    name=EVALUATION,
+                    start=at,
+                    end=at,
+                    code=0,
+                )
+            )
+            if len(spans) > MAX_SPANS:
+                raise ValueError("Too many events in one export")
+    except (KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
+        raise ValueError("Malformed OTLP export") from exc
+    return spans, rejected
 
 
 def decode_file(raw: bytes) -> list[NormalizedSpan]:

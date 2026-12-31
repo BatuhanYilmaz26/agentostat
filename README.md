@@ -54,7 +54,7 @@ No tracing yet? `from agentostat import Observer` records runs, searches, model 
 - **Fixes** only the values and prompts you list, within the limits you set. Automatic changes are off by default. Prompt edits, model suggestions and untested changes always wait for a person.
 - **Checks its own work** by comparing real failure rates before and after, and undoes a change that made things worse.
 - **Keeps content out.** Prompts, answers and tool arguments are dropped on arrival unless you turn capture on.
-- **Does not** notice a fluent wrong answer unless an evaluator score, user rating or the optional model review points to it. It never edits code or permissions.
+- **Does not** notice a fluent wrong answer unless an [evaluator score](docs/ambient.md#use-scores-from-other-evaluators), user rating or the optional model review points to it. It never edits code or permissions.
 
 The name comes from *allostasis*, achieving stability through change. This is a pre-release tested with synthetic data. It has not run against a production application, and no package is published yet. See [what has been verified](docs/verification.md).
 
@@ -65,7 +65,7 @@ The ambient agent sits on a set of tools that also work alone.
 | Part | Use it to | Start here |
 | --- | --- | --- |
 | Evidence replay | Turn one failure into a regression test and block it in CI | [Replay your own cases](#replay-your-own-synthetic-cases) |
-| Review and evaluation | Sample runs for people, measure agreement, calibrate judges | [Evaluation protocol](docs/evaluation.md) |
+| Review and evaluation | Test whole conversations, sample runs for people, check judges against human labels | [Evaluation protocol](docs/evaluation.md) |
 | Decision sidecar | Gate routing, tools and retrieval inside the request | [How the examples work](#how-the-examples-work) |
 | Private services | Authenticated multi-reviewer approval on PostgreSQL | [Private services](docs/server.md) |
 
@@ -133,7 +133,7 @@ The [OTLP JSON importer](src/quality_engine/replay/otel_importer.py) accepts one
 
 Use only synthetic or pre-redacted opaque identifiers. Other span attributes are discarded. The importer cannot detect personal data encoded in IDs or derive business facts from arbitrary GenAI spans. It never fetches references. Inspect the [portable schema](src/quality_engine/schemas/replay.py) for limits and [Node example](examples/producer.ts) for direct JSONL.
 
-See [causal evaluation](docs/evaluation.md#causal-span-gate) for the in-memory trace gate.
+See [causal evaluation](docs/evaluation.md#causal-span-gate) for the in-memory trace gate and [conversations](docs/evaluation.md#conversations) for multi-turn checks.
 
 ## Sample a review queue
 

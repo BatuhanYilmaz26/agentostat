@@ -12,11 +12,12 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
 
 from quality_engine.ambient import pages
 from quality_engine.ambient.agent import Agent
 from quality_engine.ambient.model import distill
-from quality_engine.ambient.otlp import decode
+from quality_engine.ambient.otlp import decode, decode_logs
 from quality_engine.ambient.store import Conflict
 
 MAX_BODY = 8 * 1024 * 1024
@@ -108,8 +109,7 @@ def create_ambient_app(
     async def healthz() -> Response:
         return Response(status_code=204)
 
-    @server.post("/v1/traces")
-    async def traces(request: Request) -> Response:
+    async def receive(request: Request, *, logs: bool) -> Response:
         if ingest_token is not None and not hmac.compare_digest(
             request.headers.get("authorization", "").encode(), f"Bearer {ingest_token}".encode()
         ):
@@ -123,15 +123,34 @@ def create_ambient_app(
         try:
             if request.headers.get("content-encoding", "").lower() == "gzip":
                 raw = await asyncio.to_thread(_inflate, raw)
-            spans = await asyncio.to_thread(decode, raw, protobuf=kind != "application/json")
+            binary, rejected = kind != "application/json", 0
+            if logs:
+                spans, rejected = await asyncio.to_thread(decode_logs, raw, protobuf=binary)
+            else:
+                spans = await asyncio.to_thread(decode, raw, protobuf=binary)
             capture = agent.config.source.capture_content
             steps = [distill(s, secret=store.secret, capture_content=capture) for s in spans]
         except (ValueError, zlib.error):
             return Response(status_code=400)
         await asyncio.to_thread(store.add_steps, steps)
-        if kind == "application/json":
-            return JSONResponse({})
-        return Response(b"", media_type="application/x-protobuf")
+        reason = "An evaluation event needs a name, a trace ID and a time"
+        if not binary:
+            partial = {"rejectedLogRecords": str(rejected), "errorMessage": reason}
+            return JSONResponse({"partialSuccess": partial} if rejected else {})
+        answer = ExportLogsServiceResponse()
+        if rejected:
+            answer.partial_success.rejected_log_records = rejected
+            answer.partial_success.error_message = reason
+        return Response(answer.SerializeToString(), media_type="application/x-protobuf")
+
+    @server.post("/v1/traces")
+    async def traces(request: Request) -> Response:
+        return await receive(request, logs=False)
+
+    @server.post("/v1/logs")
+    async def logs(request: Request) -> Response:
+        """Evaluators may report after the run has ended. Every other log line is discarded."""
+        return await receive(request, logs=True)
 
     @server.get("/")
     async def home(request: Request) -> Response:
